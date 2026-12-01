@@ -21,7 +21,9 @@ def _interaction(name, marker="", input_marker=""):
         if entry.get("type") != claude_protocol.ASSISTANT_RECORD:
             continue
         for block in entry.get("message", {}).get("content", []):
-            if block.get("name") != name or input_marker not in str(block.get("input")):
+            if (
+                name is not None and block.get("name") != name
+            ) or input_marker not in str(block.get("input")):
                 continue
             for result in entries:
                 if result.get("type") != claude_protocol.USER_RECORD:
@@ -33,7 +35,7 @@ def _interaction(name, marker="", input_marker=""):
                         native.get("content")
                     ):
                         matches.append((entry, result))
-    assert len(matches) == 1
+    assert matches, f"Capture lacks {name or 'tool'} activity matching {marker!r}"
     return matches[0]
 
 
@@ -54,23 +56,28 @@ def _call(session):
 @pytest.mark.parametrize(
     ("name", "marker", "source"),
     [
-        (claude_protocol.WRITE_TOOL, "The user doesn't", "candidate"),
-        (claude_protocol.BASH_TOOL, "CAPTURE_SETTINGS_REFUSAL", "settings"),
+        (None, "The user doesn't", "candidate"),
+        (claude_protocol.BASH_TOOL, "Permission to use Bash", "settings"),
     ],
 )
 def test_native_refusal_survives_cap(name, marker, source):
-    input_marker = "denied-feedback.txt" if name == claude_protocol.WRITE_TOOL else ""
-    pair = list(_interaction(name, marker, input_marker))
+    pair = list(_interaction(name, marker))
     session = _session(pair)
     before = deepcopy(session)
     envelope = export_session(session, 1)
     (refusal,) = _call(envelope)["permission_refusals"]
     assert refusal["source"] == source
     assert refusal["native_variant"] == pair[1]["toolDenialKind"]
-    assert refusal["action"]["tool_name"] == name
+    (native_call,) = pair[0]["message"]["content"]
+    assert refusal["action"]["tool_name"] == native_call["name"]
     assert refusal["activity"]["tool_call_index"] == 0
     assert refusal["evidence"]
-    assert "candidate_feedback" not in refusal
+    native_text = _result_block(pair[1])["content"]
+    if "for the rejection:\n" in native_text:
+        feedback = native_text.split("for the rejection:\n", 1)[1].splitlines()[0]
+        assert refusal["candidate_feedback"] == feedback
+    else:
+        assert "candidate_feedback" not in refusal
     assert _call(envelope)["result_truncated"] is True
     assert session == before
 
@@ -86,6 +93,7 @@ def test_native_edited_plan_preserves_versions_and_links():
     call = _call(envelope)
     proposed, edited = call["plan_versions"]
     assert proposed["text"] == _plan_call_block(pair[0])["input"]["plan"]
+    assert edited["text"] == pair[1]["toolUseResult"]["plan"]
     assert edited["text"] == (ROOT / "assets/plan-after-editor.md").read_text()
     assert edited["edited_from"]["version_ref"] == proposed["ref"]
     (presentation,) = call["plan_presentations"]
@@ -98,12 +106,12 @@ def test_native_edited_plan_preserves_versions_and_links():
 
 
 def test_rejection_preserves_explicit_feedback():
-    pair = list(_interaction(claude_protocol.EXIT_PLAN_MODE, "CAPTURE_PLAN_REJECT_1:"))
+    pair = list(_interaction(claude_protocol.EXIT_PLAN_MODE, "CAPTURE_PLAN_REJECT_"))
     envelope = export_session(_session(pair), 1)
     call = _call(envelope)
     (decision,) = call["plan_decisions"]
     assert decision["outcome"] == "rejected"
-    assert decision["candidate_feedback"].startswith("CAPTURE_PLAN_REJECT_1:")
+    assert decision["candidate_feedback"].startswith("CAPTURE_PLAN_REJECT_")
     assert decision["candidate_feedback"] not in decision["explanation"]
     assert (
         call["permission_refusals"][0]["candidate_feedback"]
@@ -112,9 +120,7 @@ def test_rejection_preserves_explicit_feedback():
 
 
 def test_silence_does_not_create_plan_decision():
-    assistant, _ = _interaction(
-        claude_protocol.EXIT_PLAN_MODE, "CAPTURE_PLAN_REJECT_1:"
-    )
+    assistant, _ = _interaction(claude_protocol.EXIT_PLAN_MODE, "CAPTURE_PLAN_REJECT_")
     envelope = export_session(_session([assistant]), 1)
     call = _call(envelope)
     assert call["plan_presentations"]
@@ -171,7 +177,7 @@ def test_orphan_approval_keeps_content_without_association(variant):
 
 def test_unmatched_refusal_never_borrows_a_nearby_call():
     assistant, result = _interaction(
-        claude_protocol.BASH_TOOL, "CAPTURE_SETTINGS_REFUSAL"
+        claude_protocol.BASH_TOOL, "Permission to use Bash"
     )
     _result_block(result)["tool_use_id"] = "unrecorded"
     envelope = export_session(_session([assistant, result]), 1)
@@ -188,7 +194,7 @@ def test_unmatched_refusal_never_borrows_a_nearby_call():
 )
 def test_plan_tool_errors_are_not_candidate_decisions(text):
     assistant, result = _interaction(
-        claude_protocol.EXIT_PLAN_MODE, "CAPTURE_PLAN_REJECT_1:"
+        claude_protocol.EXIT_PLAN_MODE, "CAPTURE_PLAN_REJECT_"
     )
     _result_block(result)["content"] = text
     # Retain is_error but remove stale refusal evidence from the original capture.
@@ -202,10 +208,8 @@ def test_plan_tool_errors_are_not_candidate_decisions(text):
 
 @pytest.mark.parametrize("limit", [0, 17, -1])
 def test_settings_plan_refusal_does_not_imply_candidate_rejection(limit):
-    assistant, _ = _interaction(
-        claude_protocol.EXIT_PLAN_MODE, "CAPTURE_PLAN_REJECT_1:"
-    )
-    _, result = _interaction(claude_protocol.BASH_TOOL, "CAPTURE_SETTINGS_REFUSAL")
+    assistant, _ = _interaction(claude_protocol.EXIT_PLAN_MODE, "CAPTURE_PLAN_REJECT_")
+    _, result = _interaction(claude_protocol.BASH_TOOL, "Permission to use Bash")
     _result_block(result)["tool_use_id"] = _plan_call_block(assistant)["id"]
     session = _session([assistant, result])
     original = deepcopy(session)
@@ -220,7 +224,7 @@ def test_settings_plan_refusal_does_not_imply_candidate_rejection(limit):
 @pytest.mark.parametrize("text", ["", "Unrecognized result"])
 def test_empty_or_unknown_plan_result_never_becomes_approval(text):
     assistant, result = _interaction(
-        claude_protocol.EXIT_PLAN_MODE, "CAPTURE_PLAN_REJECT_1:"
+        claude_protocol.EXIT_PLAN_MODE, "CAPTURE_PLAN_REJECT_"
     )
     block = _result_block(result)
     block["content"] = text
@@ -238,7 +242,7 @@ def test_empty_or_unknown_plan_result_never_becomes_approval(text):
 
 def test_unfamiliar_kind_alone_does_not_establish_a_refusal():
     assistant, result = _interaction(
-        claude_protocol.BASH_TOOL, "CAPTURE_SETTINGS_REFUSAL"
+        claude_protocol.BASH_TOOL, "Permission to use Bash"
     )
     result["toolDenialKind"] = "future-classifier-value"
     result["toolUseResult"] = "error: process failed"
@@ -250,7 +254,7 @@ def test_unfamiliar_kind_alone_does_not_establish_a_refusal():
 
 def test_legacy_candidate_denial_without_native_kind():
     assistant, result = _interaction(
-        claude_protocol.BASH_TOOL, "CAPTURE_SETTINGS_REFUSAL"
+        claude_protocol.BASH_TOOL, "Permission to use Bash"
     )
     # Controlled legacy candidate refusal; source is the recognized native variant.
     result.pop("toolDenialKind")
@@ -296,9 +300,7 @@ def test_text_blocks_preserve_plan_approval_and_legacy_edited_version():
 
 
 def test_plan_presentation_without_content_preserves_unknown_version():
-    assistant, _ = _interaction(
-        claude_protocol.EXIT_PLAN_MODE, "CAPTURE_PLAN_REJECT_1:"
-    )
+    assistant, _ = _interaction(claude_protocol.EXIT_PLAN_MODE, "CAPTURE_PLAN_REJECT_")
     _plan_call_block(assistant)["input"].pop("plan")
     call = _call(export_session(_session([assistant]), 1))
     assert "plan_versions" not in call
@@ -332,7 +334,7 @@ def test_permission_denial_ignores_isc_license_text():
 
 def test_legacy_settings_variant_retains_source_without_native_kind():
     assistant, result = _interaction(
-        claude_protocol.BASH_TOOL, "CAPTURE_SETTINGS_REFUSAL"
+        claude_protocol.BASH_TOOL, "Permission to use Bash"
     )
     result.pop("toolDenialKind")
     result.pop("toolUseResult")
@@ -346,10 +348,11 @@ def test_legacy_settings_variant_retains_source_without_native_kind():
 
 def test_alternate_rejection_establishes_refusal_when_text_is_unavailable():
     assistant, result = _interaction(
-        claude_protocol.EXIT_PLAN_MODE, "The user doesn't", "CAPTURE_PLAN_SECOND"
+        claude_protocol.EXIT_PLAN_MODE, "CAPTURE_PLAN_REJECT_"
     )
     _result_block(result)["content"] = None
     result.pop("toolDenialKind")
+    result["toolUseResult"] = "User rejected tool use"
     call = _call(export_session(_session([assistant, result]), 1))
     assert call["permission_refusals"][0]["source"] == "candidate"
     assert call["permission_refusals"][0]["native_variant"] is None

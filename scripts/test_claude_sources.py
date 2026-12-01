@@ -13,7 +13,13 @@ from session_log_extractors.session_selection import RepositoryBoundary
 def test_session_cwd_comes_from_the_native_capture():
     entries = load_entries(TRANSCRIPT)
     actual = session_cwd(entries)
-    assert actual == "/tmp/CAPTURE_ROOT/workspace"
+    for entry in entries:
+        recorded = entry.get("cwd")
+        if isinstance(recorded, str) and recorded:
+            break
+    else:
+        raise AssertionError("Capture lacks a recorded working directory")
+    assert actual == recorded
 
 
 def _entries_with_unusable_directories():

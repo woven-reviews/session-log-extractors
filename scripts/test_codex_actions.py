@@ -67,7 +67,10 @@ def test_native_file_changes_and_tasks_survive_json_caps(limit):
     for entry in entries:
         payload = entry.get("payload", {})
         item = payload.get("item", {})
-        if item.get("type") == codex_protocol.FILE_CHANGE:
+        if (
+            item.get("type") == codex_protocol.FILE_CHANGE
+            and item.get("status") == "completed"
+        ):
             recorded_changes.append(item)
         if payload.get("name") == codex_protocol.SPAWN_AGENT:
             spawn = payload
@@ -87,7 +90,10 @@ def test_native_file_changes_and_tasks_survive_json_caps(limit):
         else:
             changes_by_id[action.get("native_id")] = [action]
     for recorded in recorded_changes:
-        actual = changes_by_id[recorded["id"]]
+        actual = changes_by_id.get(recorded["id"])
+        assert actual is not None, (
+            f"Missing file changes for native item {recorded['id']}"
+        )
         assert len(actual) == len(recorded["changes"])
         for action in actual:
             native_change = recorded["changes"][action["path"]]
@@ -103,8 +109,10 @@ def test_native_file_changes_and_tasks_survive_json_caps(limit):
     assert task["prompt"] == arguments["message"]
     assert isinstance(task["prompt"], str) and task["prompt"]
     assert task["agent_id"]
-    call = envelope["events"][task["activity"]["message_i"]]["tool_calls"][0]
-    model_call = session["events"][task["activity"]["message_i"]]["tool_calls"][0]
+    activity = task["activity"]
+    message_i, call_i = activity["message_i"], activity["tool_call_index"]
+    call = envelope["events"][message_i]["tool_calls"][call_i]
+    model_call = session["events"][message_i]["tool_calls"][call_i]
     assert model_call["id"] == spawn["call_id"]
     assert call["input"] == arguments
     for field in ("file_actions", "subagent_tasks", "invocations"):

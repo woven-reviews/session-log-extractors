@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 
 import pytest
-from claude_fixture import TRANSCRIPT
+from claude_fixture import TRANSCRIPT, workspace_command
 
 from session_log_extractors import claude_protocol
 from session_log_extractors import extract_claude_session_log as claude
@@ -64,9 +64,13 @@ def test_interactive_human_text_is_candidate_without_stripping_literal_markup(
 ):
     matches = []
     for entry in claude.load_entries(TRANSCRIPT):
-        if entry.get("promptSource") == prompt_source:
-            matches.append(entry)
-    assert matches, f"Missing native {prompt_source} input"
+        if entry.get("promptSource") != claude_protocol.PROMPT_TYPED:
+            continue
+        # The full-capture tests check actual queued attachments. Exercise both
+        # promptSource spellings in this controlled human-provenance case.
+        entry["promptSource"] = prompt_source
+        matches.append(entry)
+    assert matches, "Capture lacks a native typed human input"
     for entry in matches:
         expected_text = entry["message"]["content"]
         if isinstance(expected_text, list):
@@ -614,11 +618,12 @@ def test_shell_output_link_does_not_override_recorded_content_or_provenance(shap
 
 
 def _recorded_custom_command():
-    return _recorded_user("<command-name>/capture-echo</command-name>")
+    entry, _, _ = workspace_command(claude.load_entries(TRANSCRIPT))
+    return entry
 
 
 def test_native_human_command_invocation_and_arguments_are_candidate_activity():
-    entry = _recorded_custom_command()
+    entry, command, arguments = workspace_command(claude.load_entries(TRANSCRIPT))
     original = deepcopy(entry)
     session = _interpret([entry])
     (message,) = session["events"]
@@ -627,8 +632,8 @@ def test_native_human_command_invocation_and_arguments_are_candidate_activity():
     expected_text = entry["message"]["content"]
     actual_sources = _sources(message)
     assert actual_sources == ["candidate"]
-    assert message["command"] == "/capture-echo"
-    assert message["command_args"] == 'CAPTURE_ARGS hello, "café 雪" — two words!'
+    assert message["command"] == command
+    assert message["command_args"] == arguments
     assert message["text"] == actual["text"] == expected_text
     assert message["ts"] == actual["ts"] == entry["timestamp"]
     assert message["id"] == entry["uuid"]
@@ -661,11 +666,11 @@ def test_command_invocation_needs_recorded_human_provenance_and_native_shape(bou
 
 
 def test_command_authorship_is_independent_of_fixture_command_name():
-    entry = _recorded_custom_command()
+    entry, command, _ = workspace_command(claude.load_entries(TRANSCRIPT))
     # Keep native provenance and command structure; rename only the disposable
     # fixture command so the rule cannot depend on its capture-specific name.
     entry["message"]["content"] = entry["message"]["content"].replace(
-        "capture-echo", "other-command"
+        command, "/other-command"
     )
     message = _single_message(entry)
     actual_sources = _sources(message)
@@ -982,7 +987,11 @@ def test_full_capture_resolves_reviewed_activity_and_keeps_generated_summary_har
     retained_summaries = []
     for message in session["events"]:
         if message.get("text"):
-            assert message.get("authorship"), "Missing activity provenance"
+            assert message.get("authorship"), (
+                f"Record {message.get('id')} has no attribution. Check whether "
+                "this is a new native variant (needs support or a documented exception) "
+                "or a regression."
+            )
             if "unknown" in _sources(message):
                 unresolved_activity.append(message["id"])
         if message["id"] in summaries:
@@ -991,4 +1000,18 @@ def test_full_capture_resolves_reviewed_activity_and_keeps_generated_summary_har
             assert actual_sources == ["harness"]
             assert message["text"] == summaries[message["id"]]
     assert retained_summaries
-    assert unresolved_activity == []
+    assert unresolved_activity == [], (
+        f"Unattributed records {unresolved_activity}. Check whether this is a new "
+        "native variant (needs support or a documented exception) or a regression."
+    )
+
+
+def test_native_capture_flags_new_unsupported_tools():
+    session = _interpret(claude.load_entries(TRANSCRIPT))
+    unexpected = sorted(
+        set(session["unsupported_tools"]) - {"ToolSearch", "EnterPlanMode"}
+    )
+    assert not unexpected, (
+        f"New unsupported tools in capture: {unexpected}. "
+        "Add schema support or record them as known gaps."
+    )

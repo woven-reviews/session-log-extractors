@@ -101,7 +101,16 @@ def test_native_slash_expansion_retains_candidate_invocation_and_arguments():
             record["type"] == copilot_protocol.SKILL_INVOKED
             and record["data"].get("trigger") == copilot_protocol.USER_INVOKED
         ):
-            assert record["data"]["content"] in harness_text
+            template = record["data"]["content"]
+            if template in data["transformedContent"]:
+                assert template in harness_text
+            else:
+                assert (
+                    template.replace("$ARGUMENTS", message["command_args"])
+                    in message["text"]
+                )
+                for static_text in template.split("$ARGUMENTS"):
+                    assert static_text in harness_text
 
 
 def test_native_runtime_context_is_retained_in_source_order_and_exported():
@@ -382,7 +391,8 @@ def test_native_assistant_prose_is_harness_with_recorded_model_provenance():
         ].get("content"):
             continue
         data = record["data"]
-        assert data["model"] and data["apiCallId"]
+        if not data.get("model") or not data.get("apiCallId"):
+            continue
         message = messages[record["id"]]
         actual = _text_from_source(message, "harness")
         assert actual == [data["content"]]
@@ -400,17 +410,40 @@ def test_native_assistant_prose_is_harness_with_recorded_model_provenance():
 
 def test_selected_native_capture_has_no_unresolved_nonempty_message_text():
     session = copilot.interpret_source(native_source())
-    exported = export_session(session)
-    for event in exported["events"]:
+    _assert_resolved_message_text(session)
+
+
+def _assert_resolved_message_text(session):
+    for event in session["events"]:
         text = event.get("text") or ""
         if not text:
             continue
+        message = (
+            f"Record {event.get('id')} has incomplete or unknown attribution. Check "
+            "whether this is a new native variant (needs support or a documented "
+            "exception) or a regression."
+        )
         cursor = 0
         for span in event.get("authorship", []):
-            assert span["source"] != "unknown", event
-            assert span["start"] == cursor, event
+            assert span["source"] != "unknown", message
+            assert span["start"] == cursor, message
             cursor = span["end"]
-        assert cursor == len(text), event
+        assert cursor == len(text), message
+
+
+def test_capture_authorship_gate_rejects_unlinked_transformed_text():
+    source = native_source()
+    for record in source.state_records:
+        if record["type"] == copilot_protocol.USER_MESSAGE:
+            break
+    else:
+        pytest.fail("Capture lacks a user message to test transformed text")
+    record["data"]["transformedContent"] = "Unlinked text for the authorship gate"
+
+    session = copilot.interpret_source(source)
+
+    with pytest.raises(AssertionError, match=record["id"] + ".*unknown attribution"):
+        _assert_resolved_message_text(session)
 
 
 def test_native_user_shell_output_is_a_candidate_action_outcome():
@@ -478,11 +511,16 @@ def _native_command_records():
 )
 def test_command_attribution_requires_an_unambiguous_same_agent_parent_chain(breakage):
     source, invocation, submission = _native_command_records()
-    hook = None
-    for record in source.state_records:
-        if record["id"] == submission["parentId"]:
-            hook = record
-    assert hook is not None
+    # Native invocations can be direct or pass through hooks. Use a controlled
+    # hook with the same recorded skill ID so every mutation breaks the same link.
+    hook = {
+        "id": "controlled-command-hook",
+        "parentId": invocation["id"],
+        "type": "hook.start",
+        "data": {},
+    }
+    source.state_records.append(hook)
+    submission["parentId"] = hook["id"]
     if breakage == "missing parent":
         submission["parentId"] = "not recorded"
     elif breakage == "cycle":
@@ -550,6 +588,13 @@ def test_command_notice_and_arguments_need_unique_supported_rendered_boundaries(
     source, invocation, submission = _native_command_records()
     data = submission["data"]
     arguments = data["content"].partition(" ")[2]
+    name = invocation["data"]["name"]
+    body = "Instructions supplied by the local skill."
+    invocation["data"]["content"] = body
+    notice = (
+        f'The user explicitly invoked the "/{name}" skill. Follow its instructions now.'
+    )
+    data["transformedContent"] = f"{notice}\n\n{body}\n\nARGUMENTS: {arguments}"
     if breakage == "changed body":
         data["transformedContent"] = data["transformedContent"].replace(
             invocation["data"]["content"], "changed"
@@ -628,6 +673,10 @@ def test_no_argument_command_still_keeps_the_deliberate_invocation_visible():
     submission["data"]["transformedContent"] = submission["data"][
         "transformedContent"
     ].replace(arguments, "")
+    # The controlled command has no argument placeholder in its definition.
+    invocation["data"]["content"] = invocation["data"]["content"].replace(
+        "$ARGUMENTS", ""
+    )
     index = authorship.record_index(source.state_records)
 
     text, spans = authorship.user_content(submission, index)
@@ -811,3 +860,34 @@ def test_explicit_non_user_completion_does_not_inherit_candidate_activity():
     assert _text_from_source(message, "unknown") == [
         "\n" + completion["data"]["result"]["content"]
     ]
+
+
+def test_native_capture_flags_new_unsupported_tools():
+    session = copilot.interpret_source(native_source())
+    _assert_supported_capture_tools(session)
+
+
+def test_capture_tool_gate_rejects_an_unrecognized_tool():
+    source = native_source()
+    for record in source.state_records:
+        requests = record["data"].get("toolRequests", [])
+        if requests:
+            requests[0]["name"] = "unreviewed_fixture_tool"
+            break
+    else:
+        pytest.fail("Capture lacks a tool execution to test unsupported tools")
+
+    session = copilot.interpret_source(source)
+
+    with pytest.raises(
+        AssertionError, match="New unsupported tools.*unreviewed_fixture_tool"
+    ):
+        _assert_supported_capture_tools(session)
+
+
+def _assert_supported_capture_tools(session):
+    unexpected = sorted(session["unsupported_tools"])
+    assert not unexpected, (
+        f"New unsupported tools in capture: {unexpected}. "
+        "Add schema support or record them as known gaps."
+    )

@@ -391,7 +391,10 @@ def test_complete_native_capture_has_no_unresolved_text_activity(child):
             offset = span["end"]
         assert not text[offset:].strip()
         assert exported["events"][message["i"]]["authorship"] == spans
-    assert unresolved == []
+    assert unresolved == [], (
+        f"Unattributed records {unresolved}. Check whether this is a new "
+        "native variant (needs support or a documented exception) or a regression."
+    )
 
 
 @pytest.mark.parametrize(
@@ -422,3 +425,14 @@ def test_primary_response_recognition_does_not_hide_conflicting_evidence(change)
     assert len(spans) == 1
     assert spans[0]["source"] == "unknown"
     assert spans[0]["end"] == len(text)
+
+
+def test_native_capture_flags_new_unsupported_tools():
+    session = codex.interpret_source(codex.read_source(fixture.TRANSCRIPT))
+    unexpected = sorted(
+        set(session["unsupported_tools"]) - {"exec", "wait_agent", "wait"}
+    )
+    assert not unexpected, (
+        f"New unsupported tools in capture: {unexpected}. "
+        "Add schema support or record them as known gaps."
+    )

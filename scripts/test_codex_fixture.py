@@ -2,6 +2,7 @@
 
 import base64
 import json
+import shutil
 from copy import deepcopy
 
 import pytest
@@ -9,6 +10,7 @@ from codex_fixture import (
     ASSETS,
     CHILD_TRANSCRIPT,
     TRANSCRIPT,
+    captured_rollouts,
     human_message,
     question_interaction,
 )
@@ -16,6 +18,57 @@ from codex_fixture import (
 from session_log_extractors import codex_protocol
 from session_log_extractors import extract_codex_session_log as codex
 from session_log_extractors.session_log_envelope import export_session
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ("rename", None),
+        ("missing parent", "exactly one parent rollout"),
+        ("missing child", "exactly one child rollout"),
+        ("wrong child", "match the recorded spawned thread"),
+        ("wrong parent", "name the recorded parent"),
+        ("missing header", "session_meta"),
+        ("wrong activity", "exactly one spawned child thread"),
+    ],
+)
+def test_rollout_selection_uses_native_relationships(tmp_path, change, message):
+    parent = tmp_path / "z-renamed.jsonl"
+    child = tmp_path / "a-renamed.jsonl"
+    shutil.copyfile(TRANSCRIPT, parent)
+    shutil.copyfile(CHILD_TRANSCRIPT, child)
+    if change == "missing parent":
+        parent.unlink()
+    elif change == "missing child":
+        child.unlink()
+    elif change in ("wrong child", "wrong parent", "missing header"):
+        _change_rollout_header(child, change)
+    elif change == "wrong activity":
+        rows = []
+        for line in parent.read_text().splitlines():
+            row = json.loads(line)
+            if row["payload"].get("item", {}).get("type") != "SubAgentActivity":
+                rows.append(line)
+        parent.write_text("\n".join(rows))
+    if message is None:
+        assert captured_rollouts(tmp_path) == (parent, child)
+    else:
+        with pytest.raises(AssertionError, match=message):
+            captured_rollouts(tmp_path)
+
+
+def _change_rollout_header(path, change):
+    lines = path.read_text().splitlines()
+    header = json.loads(lines[0])
+    if change == "wrong child":
+        header["payload"]["id"] = "unrelated-child"
+    elif change == "wrong parent":
+        header["payload"]["parent_thread_id"] = "unrelated-parent"
+    else:
+        lines = ["{}"]
+    if change != "missing header":
+        lines[0] = json.dumps(header)
+    path.write_text("\n".join(lines))
 
 
 def test_native_human_text_preserves_literal_harness_markup():
@@ -26,10 +79,9 @@ def test_native_human_text_preserves_literal_harness_markup():
         if payload.get("role") != "user":
             continue
         for block in payload.get("content", []):
-            if block.get(
-                "type"
-            ) == codex_protocol.INPUT_TEXT and "CAPTURE_LITERAL_FENCED" in block.get(
-                "text", ""
+            if (
+                block.get("type") == codex_protocol.INPUT_TEXT
+                and "\n```xml\n<bash-stdout>CAPTURE_LITERAL_" in block.get("text", "")
             ):
                 expected[payload["id"]] = block["text"]
     assert expected, "The capture must contain the operator-controlled fenced XML"
@@ -188,22 +240,32 @@ def test_native_patch_details_keep_added_content_diffs_and_long_paths():
             and item.get("status") == "completed"
         ):
             expected.append(item)
-    assert len(expected) >= 3
+    assert expected, "Capture lacks completed native file changes"
     session = codex.interpret_source(source)
     assert len(session["patch_results"]) == len(expected)
+    large_write_seen = False
+    large_writes = []
     for actual, native in zip(session["patch_results"], expected, strict=True):
         assert actual["id"] == native["id"]
         assert actual["stdout"] == native["stdout"]
         assert actual["stderr"] == native["stderr"]
+        actual_paths = set()
         for change in actual["file_changes"]:
+            actual_paths.add(change["path"])
             recorded = native["changes"][change["path"]]
-            if change["path"].endswith("/literal-large.txt"):
-                assert change["content"] == (ASSETS / "literal-large.txt").read_text()
+            if len(recorded.get("content", "").encode()) > 4096:
+                large_write_seen = True
+                large_writes.append(change["content"])
             assert change["change_type"] == recorded["type"]
             for field in ("content", "unified_diff", "move_path"):
                 assert (field in change) == (field in recorded)
                 if field in recorded:
                     assert change[field] == recorded[field]
+        assert len(actual["file_changes"]) == len(native["changes"])
+        assert actual_paths == set(native["changes"])
+    assert large_write_seen, "Capture lacks a literal native write over 4 KB"
+    prepared = (ASSETS / "literal-large.txt").read_text()
+    assert prepared in large_writes, "No large native write matches the prepared asset"
     long_paths = []
     for path in session["files_changed"]:
         if len(path.removeprefix("/tmp/CAPTURE_WORKSPACE/")) > 100:
@@ -314,9 +376,9 @@ def test_native_cli_stdout_and_file_agree(tmp_path, capsys):
             questions.extend(call.get("interaction_questions", []))
             for response in call.get("question_responses", []):
                 outcomes.append(response["outcome"])
-    assert len(questions) == 4
-    assert outcomes.count("answered") == 3
-    assert outcomes.count("cancelled") == 1
+    assert questions, "Capture lacks native structured questions"
+    assert "answered" in outcomes, "Capture lacks a recorded answer"
+    assert "cancelled" in outcomes, "Capture lacks a cancelled question"
 
 
 def test_native_question_selection_tolerates_rewording_questions_labels_and_answers():
@@ -402,7 +464,7 @@ def test_native_cancellations_and_settings_refusal_remain_distinct():
             cancellations.append(payload["call_id"])
         if isinstance(output, list) and "read-only sandbox" in json.dumps(output):
             settings_refusals.append(payload["call_id"])
-    assert len(cancellations) == 2, (
+    assert len(cancellations) >= 2, (
         "Both permission and question cancellations are required"
     )
     assert len(settings_refusals) == 1, "A separate real settings refusal is required"

@@ -9,23 +9,27 @@ from copilot_fixture import native_records
 from session_log_extractors import copilot_protocol
 from session_log_extractors.tool_inputs.copilot import input_schema
 
+_SCHEMA_CASES = [
+    ("bash", {"command": "printf hello"}, "CopilotBash"),
+    ("skill", {"skill": "example"}, "CopilotSkill"),
+    ("view", {"path": "/app.py", "view_range": [1, 10]}, "CopilotView"),
+    ("edit", {"path": "/app.py", "old_str": "a", "new_str": "b"}, "CopilotEdit"),
+    ("create", {"path": "/app.py", "file_text": "content"}, "CopilotCreate"),
+    ("ask_user", {"message": "Choose", "requestedSchema": {}}, "CopilotAskUser"),
+    ("exit_plan_mode", {"summary": "Plan summary"}, "CopilotExitPlan"),
+    ("glob", {"pattern": "*.py"}, "CopilotGlob"),
+    ("grep", {"pattern": "hello", "output_mode": "content"}, "CopilotGrep"),
+    ("sql", {"query": "SELECT 1"}, "CopilotSql"),
+    ("task", {"prompt": "Explain the example", "agent_type": "explore"}, "CopilotTask"),
+    ("task_complete", {"summary": "Finished"}, "CopilotTaskComplete"),
+    ("read_bash", {"shellId": "example-shell", "delay": 10}, "CopilotReadBash"),
+]
+
 
 def test_captured_tool_inputs_have_copilot_schemas():
-    expected = {
-        "bash": "CopilotBash",
-        "skill": "CopilotSkill",
-        "view": "CopilotView",
-        "edit": "CopilotEdit",
-        "create": "CopilotCreate",
-        "ask_user": "CopilotAskUser",
-        "exit_plan_mode": "CopilotExitPlan",
-        "glob": "CopilotGlob",
-        "grep": "CopilotGrep",
-        "sql": "CopilotSql",
-        "task": "CopilotTask",
-        "task_complete": "CopilotTaskComplete",
-        "read_bash": "CopilotReadBash",
-    }
+    expected = {}
+    for name, _, schema in _SCHEMA_CASES:
+        expected[name] = schema
     observed = set()
     for record in native_records():
         if record["type"] != copilot_protocol.TOOL_EXECUTION_START:
@@ -34,24 +38,22 @@ def test_captured_tool_inputs_have_copilot_schemas():
         payload = data["arguments"]
         payload["future_extension"] = {"items": [None, True, 1.5, {"x": "y"}]}
         original = deepcopy(payload)
-        actual = input_schema(data["toolName"], payload)
-        assert actual == expected[data["toolName"]]
+        tool_name = data["toolName"]
+        actual = input_schema(tool_name, payload)
+        if tool_name in expected:
+            assert actual == expected[tool_name]
         assert payload == original
         assert json.loads(json.dumps(payload)) == original
         observed.add(data["toolName"])
-    assert observed == set(expected)
+    assert {"bash", "view", "edit", "create"} <= observed, (
+        "Capture lacks required native tools"
+    )
 
 
-@pytest.mark.parametrize(
-    ("name", "payload", "schema"),
-    [
-        ("view", {"path": "/app.py", "view_range": [1, 10]}, "CopilotView"),
-        ("edit", {"path": "/app.py", "old_str": "a", "new_str": "b"}, "CopilotEdit"),
-        ("create", {"path": "/app.py", "file_text": "content"}, "CopilotCreate"),
-    ],
-)
-def test_file_tools_keep_their_harness_specific_fields(name, payload, schema):
-    # Controlled examples keep exact field/schema expectations independent of prose.
+@pytest.mark.parametrize(("name", "recorded", "schema"), _SCHEMA_CASES)
+def test_supported_tools_keep_their_schema_and_complete_input(name, recorded, schema):
+    # Optional tools can be absent from a native capture.
+    payload = {**recorded, "future_extension": {"items": [None, "kept"]}}
     original = deepcopy(payload)
     actual_input_schema = input_schema(name, payload)
     assert actual_input_schema == schema

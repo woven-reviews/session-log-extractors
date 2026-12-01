@@ -188,10 +188,13 @@ def test_guardian_context_resolves_all_prompts_and_preserves_evidence(
     assert sources.exact_cwd_transcripts(tmp_path, Path(source.cwd)) == []
 
 
-@pytest.mark.parametrize("boundary", ["missing", None, False, -1, 0, "78"])
+@pytest.mark.parametrize("boundary", ["missing", None, False, -1, 0, "string"])
 def test_child_without_usable_boundary_retains_ambiguity_and_resolved_deliveries(
     boundary, tmp_path
 ):
+    if boundary == "string":
+        header = sources.load_entries(fixture.CHILD_TRANSCRIPT)[0]["payload"]
+        boundary = str(header["subagent_history_start_ordinal"])
     path = _write_rollout(
         tmp_path / "child.jsonl",
         fixture.CHILD_TRANSCRIPT,
@@ -221,14 +224,15 @@ def test_child_without_usable_boundary_retains_ambiguity_and_resolved_deliveries
         assert "candidate" not in _sources(event)
 
 
-@pytest.mark.parametrize("ordinal", ["boundary", None, False, -1, "78"])
+@pytest.mark.parametrize("ordinal", ["boundary", None, False, -1, "string"])
 def test_child_prompt_ownership_requires_recorded_position(ordinal, tmp_path):
     entries = sources.load_entries(fixture.CHILD_TRANSCRIPT)
     # Controlled compatibility case: a parent task delivered as user.text after
     # the recorded boundary, rather than the capture's explicit agent_message.
     prompt = deepcopy(fixture.human_message(entries))
     boundary = entries[0]["payload"]["subagent_history_start_ordinal"]
-    prompt["ordinal"] = boundary if ordinal == "boundary" else ordinal
+    ordinal_value = {"boundary": boundary, "string": str(boundary)}
+    prompt["ordinal"] = ordinal_value.get(ordinal, ordinal)
     prompt["payload"]["id"] = "controlled-parent-task"
     entries.append(prompt)
     path = tmp_path / "child.jsonl"

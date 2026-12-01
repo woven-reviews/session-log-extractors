@@ -97,25 +97,37 @@ def test_copilot_attachment_without_its_binary_asset_keeps_the_path():
 def test_copilot_native_tool_success_keeps_full_call():
     source = native_tool_source()
     session = copilot_log.interpret_source(source)
-    calls = list(recorded_calls(session).values())
-    assert len(calls) == 1
-    (call,) = calls
-    assert call["name"] == "bash"
-    assert "CAPTURE_STDOUT_OK" in call["input"]["command"]
+    (call,) = recorded_calls(session).values()
+    owner = None
+    for record in source.state_records:
+        if record["type"] == copilot_protocol.ASSISTANT_MESSAGE:
+            for request in record["data"].get("toolRequests", []):
+                if request["toolCallId"] == call["id"]:
+                    owner = request
+    assert owner is not None, "Capture lacks the owner of the stdout/stderr result"
+    assert call["name"] == owner["name"] == "bash"
+    assert call["input"] == owner["arguments"]
     assert "CAPTURE_STDOUT_OK" in call["result"]
     assert "CAPTURE_STDERR_OK" in call["result"]
 
 
 def test_copilot_native_tool_failure_keeps_shell_exit_code():
-    session = copilot_log.interpret_source(native_source())
+    source = native_source()
     failures = []
-    for call in recorded_calls(session).values():
-        if call["name"] == "bash" and "CAPTURE_ERROR_7" in call["input"].get(
-            "command", ""
-        ):
-            failures.append(call)
-    assert len(failures) == 1
-    (call,) = failures
+    for record in source.state_records:
+        if record["type"] != copilot_protocol.TOOL_EXECUTION_COMPLETE:
+            continue
+        data = record["data"]
+        if "CAPTURE_ERROR_7" in data.get("result", {}).get("content", ""):
+            failures.append(data)
+    assert failures, "Capture lacks the shell failure with a distinct stderr marker"
+    (completion,) = failures
+
+    session = copilot_log.interpret_source(source)
+    call = recorded_calls(session)[completion["toolCallId"]]
+
+    assert call["shell_exit_code"] == completion["shellExecution"]["exitCode"] == 7
+    assert call["native_success"] is completion["success"]
     assert "exit code 7" in call["result"]
     assert call["is_error"] is True
 
@@ -243,7 +255,9 @@ def test_copilot_attachment_lookup_skips_empty_and_captures_variants():
     )
     assert "" not in lookup
     assert lookup["url.png"]["data_url"].startswith("data:image/png;base64,")
-    assert base64.b64decode(lookup["inline.png"]["data"]) == PNG
+    inline_record = json.loads(_hand_lines("attachment_variants.jsonl")[2])
+    inline = inline_record["data"]["attachments"][0]["data"]
+    assert lookup["inline.png"]["data"] == inline
     assert lookup["inline.png"]["media_type"] == "image/png"
 
 
@@ -255,7 +269,7 @@ def test_copilot_inline_image_from_data_url():
     data_url = event["data"]["attachments"][0]["dataUrl"]
     raw, ext = copilot_log._inline_image_bytes({"data_url": data_url})
     assert ext == "png"
-    assert raw == PNG
+    assert raw == base64.b64decode(data_url.split(",", 1)[1])
 
 
 def test_copilot_inline_image_bad_data_url_base64_returns_none():
@@ -272,7 +286,7 @@ def test_copilot_inline_image_from_inline_data_field():
         {"data": attachment["data"], "media_type": attachment["mediaType"]}
     )
     assert ext == "png"
-    assert raw == PNG
+    assert raw == base64.b64decode(attachment["data"])
 
 
 def test_copilot_inline_image_bad_inline_data_returns_none():
@@ -347,28 +361,18 @@ def test_native_messages_keep_order_identity_and_complete_results():
     complete["data"]["result"]["additional"] = {"recorded": True}
     session = copilot_log.interpret_source(source)
     events = session["events"]
-    actual_roles = []
-    for event in events:
-        actual_roles.append(event["role"])
-    assert actual_roles == ["user", "assistant", "assistant"]
-    native_messages = []
-    for record in source.state_records:
-        if record["type"] in (
-            copilot_protocol.USER_MESSAGE,
-            copilot_protocol.ASSISTANT_MESSAGE,
-        ):
-            native_messages.append(record)
-    actual_message_ids = []
-    for event in events:
-        actual_message_ids.append(event["id"])
-    native_message_ids = []
-    for record in native_messages:
-        native_message_ids.append(record["id"])
-    assert actual_message_ids == native_message_ids
+    actual_messages = []
     interpreted_calls = []
     for event in events:
-        for call in event.get("tool_calls", []):
-            interpreted_calls.append(call)
+        actual_messages.append((event["id"], event["role"]))
+        interpreted_calls.extend(event.get("tool_calls", []))
+    native_messages = []
+    for record in source.state_records:
+        if record["type"] == copilot_protocol.USER_MESSAGE:
+            native_messages.append((record["id"], "user"))
+        elif record["type"] == copilot_protocol.ASSISTANT_MESSAGE:
+            native_messages.append((record["id"], "assistant"))
+    assert actual_messages == native_messages
     [call] = interpreted_calls
     assert call["id"] == complete["data"]["toolCallId"]
     assert call["result"] == "é" * 20000
@@ -436,9 +440,16 @@ def test_native_image_ownership_uses_its_record_despite_timestamp():
 
 
 @pytest.mark.parametrize(
-    "result", [None, "", {}, {"content": "", "additional": [1, False]}, [1, 2]]
+    ("result", "expected_text"),
+    [
+        (None, ""),
+        ("", ""),
+        ({}, ""),
+        ({"content": "", "additional": [1, False]}, ""),
+        ([1, 2], "[1, 2]"),
+    ],
 )
-def test_native_empty_and_structured_results_survive(result):
+def test_native_empty_and_structured_results_survive(result, expected_text):
     source = native_tool_source()
     completion_records = []
     for record in source.state_records:
@@ -455,12 +466,12 @@ def test_native_empty_and_structured_results_survive(result):
     [call] = interpreted_calls
     assert call["result_record"]["content"] == result
     assert call["is_error"] is True
-    expected_result = copilot_log._result_text(result)
-    assert call["result"] == expected_result
+    assert call["result"] == expected_text
     assert call["result_record"]["is_error"] is True
 
 
-def test_native_tool_results_match_ids_instead_of_completion_order():
+@pytest.mark.parametrize("additional_tool", ["unknown", "view"])
+def test_native_tool_results_match_ids_instead_of_completion_order(additional_tool):
     source = native_tool_source()
     native_assistants = []
     for record in source.state_records:
@@ -477,12 +488,15 @@ def test_native_tool_results_match_ids_instead_of_completion_order():
         if record["type"] == copilot_protocol.TOOL_EXECUTION_COMPLETE:
             completion_records.append(record)
     complete = next(iter(completion_records))
-    # Add a concurrent opaque request and finish it before the captured call.
+    # Add a concurrent request and finish it before the captured call.
     request["data"]["toolRequests"].append(
         {
             "toolCallId": "other",
-            "name": "unknown",
-            "arguments": {"nested": [1, {"keep": True}]},
+            "name": additional_tool,
+            "arguments": {
+                "path": "/workspace/extra.txt",
+                "nested": [1, {"keep": True}],
+            },
         }
     )
     other = json.loads(json.dumps(complete))
@@ -503,8 +517,12 @@ def test_native_tool_results_match_ids_instead_of_completion_order():
     assert interpreted_calls[0]["execution"]["input"]["extra"] == ["execution-only"]
     assert interpreted_calls[0]["execution"]["id"] == start["id"]
     assert interpreted_calls[1]["result"] == "other output"
-    assert interpreted_calls[1]["input"] == {"nested": [1, {"keep": True}]}
-    assert session["unsupported_tools"] == ["unknown"]
+    assert interpreted_calls[1]["input"] == {
+        "path": "/workspace/extra.txt",
+        "nested": [1, {"keep": True}],
+    }
+    expected_unsupported = ["unknown"] if additional_tool == "unknown" else []
+    assert session["unsupported_tools"] == expected_unsupported
 
 
 @pytest.mark.parametrize("parent", [True, False])
@@ -516,13 +534,12 @@ def test_native_start_without_request_uses_only_recorded_parent(parent):
             native_assistants.append(record)
     request = next(iter(native_assistants))
     request["data"]["toolRequests"] = []
-    if not parent:
-        execution_records = []
-        for record in source.state_records:
-            if record["type"] == copilot_protocol.TOOL_EXECUTION_START:
-                execution_records.append(record)
-        start = next(iter(execution_records))
-        start["parentId"] = "unrecorded-message"
+    execution_records = []
+    for record in source.state_records:
+        if record["type"] == copilot_protocol.TOOL_EXECUTION_START:
+            execution_records.append(record)
+    (start,) = execution_records
+    start["parentId"] = request["id"] if parent else "unrecorded-message"
     session = copilot_log.interpret_source(source)
     tool_messages = []
     for event in session["events"]:
@@ -536,7 +553,14 @@ def test_native_start_without_request_uses_only_recorded_parent(parent):
 def test_session_retains_recorded_skills_and_permission_lifecycle():
     source = native_source()
     session = copilot_log.interpret_source(source)
-    assert session["skills_used"] == ["capture-greeting", "capture-command"]
+    recorded_skills = []
+    for record in source.state_records:
+        if record["type"] == "skill.invoked":
+            name = record["data"]["name"]
+            if name not in recorded_skills:
+                recorded_skills.append(name)
+    assert recorded_skills, "Capture lacks a recorded skill invocation"
+    assert session["skills_used"] == recorded_skills
     decisions = []
     feedback = []
     for permission in session["permission_decisions"]:
@@ -547,7 +571,7 @@ def test_session_retains_recorded_skills_and_permission_lifecycle():
     assert "denied-interactively-by-user" in decisions
     assert "cancelled" in decisions
     assert len(feedback) == 1
-    assert feedback[0].startswith("CAPTURE_PERMISSION_DENY_1")
+    assert feedback[0].startswith("CAPTURE_PERMISSION_DENY_")
 
 
 def test_owned_images_keep_distinct_paths_and_deduplicate_tokens():
@@ -886,7 +910,7 @@ def test_event_cli_preserves_full_identity_in_every_destination(tmp_path, capsys
         expected_name = (
             "custom.json"
             if mode == "file"
-            else "copilot_session_log_raw_2026-01-01_07640183.json"
+            else f"copilot_session_log_raw_2026-01-01_{SESSION_ID[:8]}.json"
         )
         assert path.name == expected_name
     assert envelope["session_id"] == SESSION_ID
