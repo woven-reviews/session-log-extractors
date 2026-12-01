@@ -511,12 +511,16 @@ def _native_command_records():
 )
 def test_command_attribution_requires_an_unambiguous_same_agent_parent_chain(breakage):
     source, invocation, submission = _native_command_records()
-    hook = None
-    for record in source.state_records:
-        if record["id"] == submission["parentId"]:
-            hook = record
-    assert hook is not None, "Capture lacks the native record between command parts"
-    assert hook["id"] != invocation["id"], "Capture lacks a native hook in the chain"
+    # Native invocations can be direct or pass through hooks. Use a controlled
+    # hook with the same recorded skill ID so every mutation breaks the same link.
+    hook = {
+        "id": "controlled-command-hook",
+        "parentId": invocation["id"],
+        "type": "hook.start",
+        "data": {},
+    }
+    source.state_records.append(hook)
+    submission["parentId"] = hook["id"]
     if breakage == "missing parent":
         submission["parentId"] = "not recorded"
     elif breakage == "cycle":
@@ -584,6 +588,13 @@ def test_command_notice_and_arguments_need_unique_supported_rendered_boundaries(
     source, invocation, submission = _native_command_records()
     data = submission["data"]
     arguments = data["content"].partition(" ")[2]
+    name = invocation["data"]["name"]
+    body = "Instructions supplied by the local skill."
+    invocation["data"]["content"] = body
+    notice = (
+        f'The user explicitly invoked the "/{name}" skill. Follow its instructions now.'
+    )
+    data["transformedContent"] = f"{notice}\n\n{body}\n\nARGUMENTS: {arguments}"
     if breakage == "changed body":
         data["transformedContent"] = data["transformedContent"].replace(
             invocation["data"]["content"], "changed"
