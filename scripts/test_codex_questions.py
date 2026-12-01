@@ -90,15 +90,44 @@ def _recorded_whole_label_selections(question, response, recorded_answers, call)
     return labels, raw_options
 
 
+def _recorded_note(values):
+    notes = []
+    for value in values:
+        if value.startswith("user_note: "):
+            notes.append(value.removeprefix("user_note: "))
+    return "\n".join(notes) if notes else None
+
+
+def _recorded_answer_keys(entries):
+    question_calls = set()
+    for entry in response_items(entries, codex_protocol.FUNCTION_CALL):
+        payload = entry["payload"]
+        if payload["name"] == codex_protocol.REQUEST_USER_INPUT:
+            question_calls.add(payload["call_id"])
+    keys = set()
+    for entry in response_items(entries, codex_protocol.FUNCTION_CALL_OUTPUT):
+        payload = entry["payload"]
+        if payload["call_id"] not in question_calls:
+            continue
+        output = payload["output"]
+        if isinstance(output, str) and output.startswith("aborted by user"):
+            continue
+        for question_id in json.loads(output)["answers"]:
+            keys.add((payload["id"], question_id))
+    return keys
+
+
 def test_native_answers_and_cancellation_remain_distinct():
-    session = _interpret(load_entries(TRANSCRIPT))
+    entries = load_entries(TRANSCRIPT)
+    expected_answer_keys = _recorded_answer_keys(entries)
+    session = _interpret(entries)
     responses = session["question_responses"]
     by_ref = {}
     for question in session["interaction_questions"]:
         by_ref[question["ref"]] = question
-    answered = []
+    answer_keys = set()
     cancelled = []
-    notes = []
+    noted_selections = []
     custom = []
     overlapping_answer = False
     for response in responses:
@@ -109,10 +138,13 @@ def test_native_answers_and_cancellation_remain_distinct():
             assert "refusal" not in response and "candidate_feedback" not in response
             continue
         assert response["outcome"] == "answered"
-        answered.append(response)
         question = by_ref[response["question"]["question_ref"]]
         message = session["events"][response["activity"]["message_i"]]
         call = message["tool_calls"][response["activity"]["tool_call_index"]]
+        assert response["native_id"] == call["result_record"]["id"]
+        key = (response["native_id"], question["native_id"])
+        assert key not in answer_keys
+        answer_keys.add(key)
         recorded = json.loads(call["result_record"]["content"])["answers"]
         values = recorded[question["native_id"]]["answers"]
         labels, raw_options = _recorded_whole_label_selections(
@@ -126,18 +158,20 @@ def test_native_answers_and_cancellation_remain_distinct():
                     other_label != selected_label
                     and selected_label.startswith(other_label)
                 )
-        if "free_text" in response:
-            notes.append(response)
-            assert "user_note: " + response["free_text"] in values
+        expected_note = _recorded_note(values)
+        assert response.get("free_text") == expected_note
+        if labels and expected_note:
+            noted_selections.append(response)
         if not labels:
             custom.append(response)
             assert response["free_text"]
         else:
             assert len(labels) == 1
         assert "candidate_feedback" not in response
-    assert answered, "Capture lacks answered questions"
+    assert expected_answer_keys, "Capture lacks recorded answers"
+    assert answer_keys == expected_answer_keys
     assert cancelled, "Capture lacks a cancelled question"
-    assert notes, "Capture lacks a recorded note"
+    assert noted_selections, "Capture lacks a selection with a recorded note"
     assert custom, "Capture lacks a custom answer"
     assert overlapping_answer, "Capture lacks selection of the longer overlapping label"
 

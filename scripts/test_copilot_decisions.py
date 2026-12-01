@@ -135,35 +135,64 @@ def test_native_plan_proposals_use_full_session_id_and_preserve_call_ownership()
     assert successful_plans <= confirmed_plans
 
 
+def _recorded_refusals(source):
+    expected = {}
+    for record in source.state_records:
+        data = record["data"]
+        if record["type"] == "permission.completed":
+            decision = data.get("result") or {}
+            if decision.get("kind") == "denied-interactively-by-user":
+                expected[record["id"]] = (
+                    "candidate",
+                    data["toolCallId"],
+                    decision["feedback"],
+                )
+        elif record["type"] == "tool.execution_complete":
+            # The capture configures a shell rule. The denied completion records it.
+            error = data.get("error") or {}
+            if error.get("code") == "denied" and "shell(touch)" in error.get(
+                "message", ""
+            ):
+                expected[record["id"]] = ("settings", data["toolCallId"], None)
+    return expected
+
+
 def _assert_native_refusals(source, session, envelope):
+    expected = _recorded_refusals(source)
     names = {}
     for record in source.state_records:
         if record["type"] == "assistant.message":
             for request in record["data"].get("toolRequests", []):
                 names[request["toolCallId"]] = request["name"]
-    refusals = session["permission_refusals"]
-    assert refusals, "Capture lacks native permission refusals"
-    by_source = {}
-    for refusal in refusals:
-        by_source[refusal["source"]] = refusal
+    sources = set()
+    seen = set()
+    refusals_by_call = {}
+    for refusal in session["permission_refusals"]:
+        native_id = refusal["native_id"]
+        assert native_id not in seen, f"Duplicate refusal for native record {native_id}"
+        seen.add(native_id)
+        expected_source, call_id, feedback = expected[native_id]
+        assert refusal["source"] == expected_source
+        sources.add(expected_source)
+        assert refusal.get("candidate_feedback") == feedback
+        assert refusal["explanation"]
+        assert refusal["explanation"] != feedback
+        if expected_source == "settings":
+            assert refusal["action"]["tool_name"] == "bash"
+            assert "candidate_feedback" not in refusal
+        else:
+            assert feedback
         assert refusal["activity"] is not None
         activity = refusal["activity"]
         message_i = activity["message_i"]
         call_i = activity["tool_call_index"]
         native_call = session["events"][message_i]["tool_calls"][call_i]
-        assert refusal["action"]["tool_name"] == names[native_call["id"]]
-        call = envelope["events"][message_i]["tool_calls"][call_i]
-        assert refusal in call["permission_refusals"]
-    assert set(by_source) == {"candidate", "settings"}
-    assert by_source["candidate"]["candidate_feedback"]
-    assert (
-        by_source["candidate"]["explanation"]
-        != by_source["candidate"]["candidate_feedback"]
-    )
-    assert by_source["settings"]["explanation"]
-    # The capture's configured rule denies a shell command.
-    assert by_source["settings"]["action"]["tool_name"] == "bash"
-    assert "candidate_feedback" not in by_source["settings"]
+        assert native_call["id"] == call_id
+        assert refusal["action"]["tool_name"] == names[call_id]
+        refusals_by_call.setdefault((message_i, call_i), []).append(refusal)
+    assert sources == {"candidate", "settings"}
+    assert seen == set(expected)
+    _assert_refusals_on_calls(session, envelope, refusals_by_call)
     for field in (
         "permission_refusals",
         "plan_versions",
@@ -171,6 +200,16 @@ def _assert_native_refusals(source, session, envelope):
         "plan_decisions",
     ):
         assert field not in envelope
+
+
+def _assert_refusals_on_calls(session, envelope, expected):
+    for message_i, message in enumerate(session["events"]):
+        exported = envelope["events"][message_i]
+        for call_i, native_call in enumerate(message.get("tool_calls") or []):
+            call = exported["tool_calls"][call_i]
+            refusals = expected.get((message_i, call_i), [])
+            assert native_call.get("permission_refusals", []) == refusals
+            assert call.get("permission_refusals", []) == refusals
 
 
 @pytest.mark.parametrize("approved", [None, 1, "approved", {}, "missing"])
