@@ -622,27 +622,55 @@ def test_interpret_events_keeps_local_and_unresolvable_images():
     assert user["images"][1] == {"unavailable": True, "ref": "/gone/missing.png"}
 
 
+def _recorded_image_group(blocks):
+    group = []
+    paths = []
+    asset_path = None
+    for block in blocks:
+        if block.get("type") == "input_text":
+            text = block["text"]
+            if text.startswith("<image name="):
+                _, _, path = text.partition(' path="')
+                assert path.endswith('">'), "Capture lacks a recorded attachment path"
+                asset_path = Path(path.removesuffix('">'))
+        if block.get("type") != "input_image":
+            continue
+        assert asset_path is not None, "Native image has no recorded attachment path"
+        header, _, data = block["image_url"].partition(",")
+        media_type = header.removeprefix("data:").removesuffix(";base64")
+        filename = asset_path.name
+        if asset_path.suffix == ".gif" and media_type == "image/png":
+            filename = f"{asset_path.stem}-gif-persisted.png"
+        prepared = (ASSETS / filename).read_bytes()
+        assert base64.b64decode(data) == prepared, filename
+        group.append((media_type, data))
+        paths.append(asset_path)
+        asset_path = None
+    return group, paths
+
+
 def test_image_fixture_inlines_response_item_image_in_json(tmp_path):
     expected_groups = []
+    has_prepared_pair = False
+    has_later_formats = False
     for entry in load_entries(TRANSCRIPT):
         payload = entry["payload"]
         if entry["type"] != "response_item" or payload.get("role") != "user":
             continue
-        group = []
-        for block in payload.get("content", []):
-            if block.get("type") == "input_image":
-                url = block["image_url"]
-                header, _, data = url.partition(",")
-                group.append(
-                    (header.removeprefix("data:").removesuffix(";base64"), data)
-                )
-        if group:
-            expected_groups.append(group)
+        group, paths = _recorded_image_group(payload.get("content", []))
+        if not group:
+            continue
+        expected_groups.append(group)
+        names = set()
+        suffixes = set()
+        for path in paths:
+            names.add(path.name)
+            suffixes.add(path.suffix)
+        has_prepared_pair |= {"red.png", "blue.png"} <= names
+        has_later_formats |= {".jpg", ".gif", ".webp"} <= suffixes
     assert len(expected_groups) >= 2, "Capture lacks a later attachment turn"
-    counts = []
-    for group in expected_groups:
-        counts.append(len(group))
-    assert 2 in counts, "Capture lacks two images attached to one turn"
+    assert has_prepared_pair, "Capture lacks the prepared same-turn PNG pair"
+    assert has_later_formats, "Capture lacks a turn with JPEG, GIF, and WebP inputs"
     destination = tmp_path / "out.json"
     status = main(["--transcript", str(TRANSCRIPT), "--output", str(destination)])
 

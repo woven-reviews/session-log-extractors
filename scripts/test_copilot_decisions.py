@@ -113,6 +113,7 @@ def test_native_plan_proposals_use_full_session_id_and_preserve_call_ownership()
         if record["type"] == "tool.execution_complete" and data.get("success") is True:
             completions.add(data["toolCallId"])
     successful_plans = created.keys() & completions
+    assert successful_plans, "Capture lacks a successful native plan creation"
     confirmed_plans = set()
     envelope = export_session(session, 0)
 

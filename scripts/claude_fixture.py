@@ -49,7 +49,11 @@ def large_read_interaction(entries):
             if not isinstance(block, dict) or block.get("tool_use_id") not in reads:
                 continue
             content = block.get("content")
-            if isinstance(content, str) and len(content.encode()) > 10_000:
+            if (
+                isinstance(content, str)
+                and "CAPTURE_MULTIBYTE" in content
+                and len(content.encode()) > 10_000
+            ):
                 assistant, call = reads[block["tool_use_id"]]
                 return assistant, entry, call
     raise AssertionError("Capture lacks an ID-linked multibyte Read result over 10 KB")
