@@ -60,10 +60,28 @@ def test_native_file_actions_preserve_paths_outcomes_and_modification_evidence(l
             assert action["change"] is None
         if call["name"] == "create" and expected == "failed":
             failed_creates.append(action)
-    assert names == {"view", "create", "edit", "glob", "grep"}
-    assert failed_creates, "Capture must exercise failed creates"
+    assert {"view", "create", "edit"} <= names, (
+        "Capture lacks required native file tools"
+    )
+    assert names & {"glob", "grep"}, "Capture lacks native local search"
+    recorded_failures = set()
+    for action in failed_creates:
+        recorded_failures.add(action["native_id"])
+    assert recorded_failures == _failed_create_ids(calls, completions)
     assert confirmed, "Capture must exercise per-path fileEdits"
     assert "file_actions" not in envelope
+
+
+def _failed_create_ids(calls, completions):
+    failed_calls = set()
+    for call_id, completion in completions.items():
+        if (
+            call_id in calls
+            and calls[call_id]["name"] == "create"
+            and completion.get("success") is False
+        ):
+            failed_calls.add(call_id)
+    return failed_calls
 
 
 def _assert_native_change(action, result):

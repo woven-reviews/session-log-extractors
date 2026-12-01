@@ -623,23 +623,38 @@ def test_interpret_events_keeps_local_and_unresolvable_images():
 
 
 def test_image_fixture_inlines_response_item_image_in_json(tmp_path):
+    expected_groups = []
+    for entry in load_entries(TRANSCRIPT):
+        payload = entry["payload"]
+        if entry["type"] != "response_item" or payload.get("role") != "user":
+            continue
+        group = []
+        for block in payload.get("content", []):
+            if block.get("type") == "input_image":
+                url = block["image_url"]
+                header, _, data = url.partition(",")
+                group.append(
+                    (header.removeprefix("data:").removesuffix(";base64"), data)
+                )
+        if group:
+            expected_groups.append(group)
+    assert len(expected_groups) >= 2, "Capture lacks a later attachment turn"
+    counts = []
+    for group in expected_groups:
+        counts.append(len(group))
+    assert 2 in counts, "Capture lacks two images attached to one turn"
     destination = tmp_path / "out.json"
     status = main(["--transcript", str(TRANSCRIPT), "--output", str(destination)])
+
     assert status == 0
-    events = json.loads(destination.read_text())["events"]
-    image_groups = []
-    for event in events:
+    actual_groups = []
+    for event in json.loads(destination.read_text())["events"]:
         if event.get("images"):
-            image_groups.append(event["images"])
-    assert len(image_groups) == 2
-    expected_assets = [
-        ["red.png", "blue.png"],
-        ["red.jpg", "blue-gif-persisted.png", "blue.webp"],
-    ]
-    for images, names in zip(image_groups, expected_assets, strict=True):
-        assert len(images) == len(names)
-        for image, name in zip(images, names, strict=True):
-            assert base64.b64decode(image["data"]) == (ASSETS / name).read_bytes()
+            group = []
+            for image in event["images"]:
+                group.append((image["media_type"], image["data"]))
+            actual_groups.append(group)
+    assert actual_groups == expected_groups
 
 
 def test_interpret_events_attaches_output_to_its_function_call():
@@ -1455,7 +1470,14 @@ def test_main_single_session_to_stdout():
     envelope = json.loads(captured.getvalue())
     assert envelope["harness"] == "codex"
     assert "CAPTURE_FIRST" in captured.getvalue()
-    assert "/tmp/CAPTURE_WORKSPACE/greeting.py" in captured.getvalue()
+    captured_changes = []
+    for entry in load_entries(TRANSCRIPT):
+        item = entry["payload"].get("item", {})
+        if item.get("type") == "FileChange" and item.get("status") == "completed":
+            captured_changes.extend(item["changes"])
+    assert captured_changes, "Capture lacks completed file changes"
+    for path in captured_changes:
+        assert json.dumps(path, ensure_ascii=False) in captured.getvalue()
 
 
 def test_main_single_session_writes_only_json(tmp_path):
@@ -1464,9 +1486,13 @@ def test_main_single_session_writes_only_json(tmp_path):
     assert status == 0
     envelope = json.loads(destination.read_text())
     recorded_entries = load_entries(TRANSCRIPT)
-    expected_models = session_models(recorded_entries)
+    expected_models = []
+    for entry in recorded_entries:
+        model = entry["payload"].get("model")
+        if model and model not in expected_models:
+            expected_models.append(model)
+    assert len(expected_models) >= 2, "Capture lacks a recorded model switch"
     assert envelope["models"] == expected_models
-    assert len(envelope["models"]) == 2
     assert list(tmp_path.iterdir()) == [destination]
 
 

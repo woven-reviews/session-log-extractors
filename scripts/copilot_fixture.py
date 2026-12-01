@@ -31,21 +31,31 @@ def recorded_calls(session):
     return calls
 
 
-def native_tool_source():
-    """Select the operator-requested stdout/stderr call and its native owners."""
-    source = native_source()
+def _stdout_owner(records):
+    matching_ids = set()
+    for record in records:
+        if record["type"] != copilot_protocol.TOOL_EXECUTION_COMPLETE:
+            continue
+        result = record["data"].get("result", {})
+        if "CAPTURE_STDOUT_OK" in result.get("content", ""):
+            matching_ids.add(record["data"]["toolCallId"])
     requests = []
-    for record in source.state_records:
+    for record in records:
         if record["type"] != copilot_protocol.ASSISTANT_MESSAGE:
             continue
         for request in record["data"].get("toolRequests", []):
-            arguments = request.get("arguments", {})
-            if request["name"] == "bash" and "CAPTURE_STDOUT_OK" in arguments.get(
-                "command", ""
-            ):
+            if request["name"] == "bash" and request["toolCallId"] in matching_ids:
                 requests.append((record, request))
-    assert len(requests) == 1, "Expected one stdout/stderr call"
-    ((owner, request),) = requests
+    assert len(requests) == 1, "Capture must contain one ID-linked stdout/stderr call"
+    (match,) = requests
+    return match
+
+
+def native_tool_source():
+    """Select the operator-requested stdout/stderr call and its native owners."""
+    source = native_source()
+    owner, request = _stdout_owner(source.state_records)
+    owner["data"]["toolRequests"] = [request]
     message_id = owner["data"]["originatingMessageId"]
     selected = []
     for record in source.state_records:
@@ -87,23 +97,31 @@ def single_image_source():
 
 
 def native_prose_source():
-    """Select a tool-free recall exchange for focused fallback boundary tests."""
+    """Select a recorded user exchange with a reply and no tool requests."""
     source = native_source()
-    users = []
+    replies = {}
+    tool_owners = set()
     for record in source.state_records:
-        if record["type"] == copilot_protocol.USER_MESSAGE and record["data"][
-            "content"
-        ].startswith("Without tools, recall"):
-            users.append(record)
-    assert len(users) == 1, "Expected one operator recall request"
-    (user,) = users
-    selected = [user]
+        if record["type"] != copilot_protocol.ASSISTANT_MESSAGE:
+            continue
+        data = record["data"]
+        owner = data.get("originatingMessageId")
+        if data.get("toolRequests"):
+            tool_owners.add(owner)
+        elif data.get("content"):
+            replies.setdefault(owner, []).append(record)
     for record in source.state_records:
-        if record["type"] == copilot_protocol.ASSISTANT_MESSAGE:
-            if record["data"].get("originatingMessageId") == user["data"]["messageId"]:
-                selected.append(record)
-    source.state_records = selected
-    return source
+        if record["type"] != copilot_protocol.USER_MESSAGE:
+            continue
+        owner = record["data"].get("messageId")
+        if (
+            owner in replies
+            and owner not in tool_owners
+            and record["data"].get("content")
+        ):
+            source.state_records = [record, *replies[owner]]
+            return source
+    raise AssertionError("Capture lacks an ID-linked tool-free conversation")
 
 
 def write_events_log(state_root: Path, session_id: str, lines: list[str]) -> Path:

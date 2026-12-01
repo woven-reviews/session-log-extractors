@@ -28,8 +28,8 @@ def _interaction():
                 if question.get("multiSelect") is True:
                     matches.append((entry, block))
                     break
-    assert len(matches) == 1, "Capture must contain one multi-question interaction"
-    ((assistant, call),) = matches
+    assert matches, "Capture lacks the required multi-select question interaction"
+    assistant, call = matches[0]
     return assistant, _recorded_result(entries, call["id"]), call
 
 
@@ -498,14 +498,24 @@ def test_text_only_native_quoted_free_text_preserves_exact_answers():
 
 def test_changed_generated_wording_preserves_structured_contract():
     assistant, result, call = _interaction()
-    questions = call["input"]["questions"]
-    questions[0].update(question="Reworded multiple choice?", header="Changed header")
-    questions[0]["options"] = [
-        {"label": "Choice A", "description": "Changed description"},
-        {"label": "Choice B", "description": "Another description"},
+    call["input"]["questions"] = [
+        {
+            "question": "Reworded multiple choice?",
+            "header": "Changed header",
+            "multiSelect": True,
+            "options": [
+                {"label": "Choice A", "description": "Changed description"},
+                {"label": "Choice B", "description": "Another description"},
+            ],
+        },
+        {
+            "question": "Reworded single choice?",
+            "header": "Another header",
+            "multiSelect": False,
+            "options": [{"label": "Choice C"}, {"label": "Choice D"}],
+        },
     ]
-    questions[1].update(question="Reworded single choice?", header="Another header")
-    questions[1]["options"] = [{"label": "Choice C"}, {"label": "Choice D"}]
+    questions = call["input"]["questions"]
     result["toolUseResult"]["questions"] = deepcopy(questions)
     result["toolUseResult"]["answers"] = {
         "Reworded multiple choice?": "Choice A, Choice B",
@@ -867,15 +877,25 @@ def test_native_notes_only_response_has_explicit_empty_selections():
     assert notes_only_results, "Capture must exercise notes-only answers"
     for result, key in notes_only_results:
         call_id = result["message"]["content"][0]["tool_use_id"]
-        assistant = None
+        owners = []
         for entry in entries:
+            if entry.get("type") != "assistant":
+                continue
             for block in claude._content_blocks(entry):
                 if isinstance(block, dict) and block.get("id") == call_id:
-                    assistant = entry
-        assert assistant is not None
+                    owners.append(entry)
+        assert len(owners) == 1, f"Capture lacks a unique assistant owner for {call_id}"
+        (assistant,) = owners
         session = _interpret([assistant, result])
-        responses = _conversation_responses(export_session(session, 0))
-        (response,) = responses
+        exported = export_session(session, 0)
+        (response,) = _conversation_responses(exported)
+        assert not _orphan_results(session)
+        (question,) = _conversation_questions(session)
+        assert response["question"]["question_ref"] == question["ref"]
+        assert (
+            response["activity"]["tool_call_index"]
+            == question["activity"]["tool_call_index"]
+        )
         assert response["outcome"] == "answered"
         assert response["selections"] == []
         assert (

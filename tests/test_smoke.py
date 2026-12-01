@@ -19,13 +19,9 @@ ROOT = (
     Path(__file__).resolve().parents[1] / "scripts" / "fixtures" / "claude" / "2.1.312"
 )
 (TRANSCRIPT,) = (ROOT / "native").glob("*.jsonl")
-CODEX_TRANSCRIPT = (
-    ROOT.parent.parent
-    / "codex"
-    / "0.166.0"
-    / "native"
-    / "rollout-2026-10-30T15-49-18-01a18e5c-0900-7111-91f6-195916aa5e3c.jsonl"
-)
+CODEX_TRANSCRIPT = runpy.run_path(str(ROOT.parent.parent.parent / "codex_fixture.py"))[
+    "TRANSCRIPT"
+]
 COPILOT_ROOT = ROOT.parent.parent / "copilot" / "1.0.104-3"
 (COPILOT_TRANSCRIPT,) = (COPILOT_ROOT / "native/session-state").glob("*/events.jsonl")
 COPILOT_ID = COPILOT_TRANSCRIPT.parent.name

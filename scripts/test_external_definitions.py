@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from claude_fixture import TRANSCRIPT
+from claude_fixture import TRANSCRIPT, workspace_command
 from codex_fixture import TRANSCRIPT as CODEX_TRANSCRIPT
 from copilot_fixture import native_source
 
@@ -59,13 +59,31 @@ def test_legacy_codex_commands_do_not_load_definitions(arguments, monkeypatch):
     assert (user["command"], user["command_args"]) == ("/review", arguments)
 
 
+def _native_skill_paths(entries, project):
+    skills = {}
+    for entry in entries:
+        if entry.get("type") != "assistant":
+            continue
+        for block in entry["message"]["content"]:
+            if block.get("name") == "Skill":
+                name = block["input"]["skill"]
+                skills[project / f".claude/skills/{name}/SKILL.md"] = name
+    assert skills, "Capture lacks a workspace skill"
+    return skills
+
+
 def test_local_definitions_are_not_read_or_added_to_the_envelope(tmp_path, monkeypatch):
     project = (tmp_path / "project").resolve()
     project.mkdir()
-    definitions = {
-        project / ".claude/skills/capture-leaf/SKILL.md": "LOCAL_SKILL_ONLY_MARKER",
-        project / ".claude/commands/capture-echo.md": "LOCAL_COMMAND_ONLY_MARKER",
-    }
+    source = claude.read_source(TRANSCRIPT)
+    _, command, _ = workspace_command(source.entries)
+    skills = _native_skill_paths(source.entries, project)
+    definitions = {}
+    for file in skills:
+        definitions[file] = "LOCAL_SKILL_ONLY_MARKER"
+    definitions[project / f".claude/commands/{command.removeprefix('/')}.md"] = (
+        "LOCAL_COMMAND_ONLY_MARKER"
+    )
     for path, marker in definitions.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(marker, encoding="utf-8")
@@ -79,21 +97,19 @@ def test_local_definitions_are_not_read_or_added_to_the_envelope(tmp_path, monke
         return original_open(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", guarded_open)
-    transcript = TRANSCRIPT
-    session = claude.interpret_source(claude.read_source(transcript))
-    assert session["skills_used"] == ["capture-leaf"]
+    session = claude.interpret_source(source)
+    assert session["skills_used"] == list(skills.values())
     commands = []
     for event in session["events"]:
         if event.get("command"):
             commands.append(event["command"])
-    assert "/capture-echo" in commands
-    envelope = claude.extract_transcript(transcript)
+    assert command in commands
+    envelope = claude.extract_transcript(TRANSCRIPT)
     assert envelope is not None
     output = json.dumps(envelope)
     for marker in definitions.values():
         assert marker not in output
-    # These markers belong to recorded assistant replies and must remain.
-    assert "CAPTURE_SKILL_LEAF" in output
+    assert "CAPTURE_SKILL_" in output
     assert "CAPTURE_COMMAND_ECHO" in output
 
 

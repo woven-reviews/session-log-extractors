@@ -265,7 +265,7 @@ def test_codex_parent_and_child_selection_uses_owned_metadata(tmp_path):
         ("header", "parent_thread_id", None),
         ("header", "subagent_history_start_ordinal", None),
         ("header", "subagent_history_start_ordinal", True),
-        ("header", "subagent_history_start_ordinal", "78"),
+        ("header", "subagent_history_start_ordinal", "string-boundary"),
         ("inherited", "ordinal", None),
         ("inherited", "ordinal", True),
         ("inherited", "ordinal", "1"),
@@ -295,6 +295,8 @@ def test_codex_inherited_metadata_requires_complete_ownership_evidence(
         "inherited-payload": inherited["payload"],
     }
     record = targets[target]
+    if value == "string-boundary":
+        value = str(header["payload"]["subagent_history_start_ordinal"])
     if value == "at-boundary":
         value = header["payload"]["subagent_history_start_ordinal"]
     if value is None:
