@@ -267,6 +267,45 @@ def _unique_bounds(text: str, body: str) -> tuple[int, int] | None:
     return start, start + len(body)
 
 
+_SKILL_ARGUMENT_PLACEHOLDER = "$ARGUMENTS"
+
+
+def _inline_argument_bounds(
+    text: str, command: _UserCommand, after_notice: int
+) -> tuple[int, int] | None:
+    before, placeholder, after = command.body.partition(_SKILL_ARGUMENT_PLACEHOLDER)
+    if (
+        not command.arguments
+        or not placeholder
+        or _SKILL_ARGUMENT_PLACEHOLDER in after
+        or not (before.strip() or after.strip())
+        or command.body in text
+    ):
+        return None
+    expanded = _unique_bounds(text, before + command.arguments + after)
+    if expanded is None or expanded[0] < after_notice:
+        return None
+    start = expanded[0] + len(before)
+    return start, start + len(command.arguments)
+
+
+def _command_windows(
+    text: str, command: _UserCommand, notice: tuple[int, int]
+) -> list[tuple[int, int]] | None:
+    body = _unique_bounds(text, command.body)
+    if body is None:
+        inline = _inline_argument_bounds(text, command, notice[1])
+        return [notice, inline] if inline is not None else None
+    if notice[1] > body[0]:
+        return None
+    if not command.arguments:
+        return [notice]
+    arguments = _unique_bounds(text, command.arguments)
+    if arguments is None or arguments[0] < body[1]:
+        return None
+    return [notice, arguments]
+
+
 def _command_ranges(
     record: dict[str, JsonValue], text: str, indexed: RecordIndex | None, original: str
 ) -> list[AuthorshipRange] | None:
@@ -275,19 +314,11 @@ def _command_ranges(
         return None
     notice = f'The user explicitly invoked the "/{command.name}" skill. Follow its instructions now.'
     invocation_bounds = _unique_bounds(text, notice)
-    body_bounds = _unique_bounds(text, command.body)
-    if (
-        invocation_bounds is None
-        or body_bounds is None
-        or invocation_bounds[1] > body_bounds[0]
-    ):
+    if invocation_bounds is None:
         return None
-    windows = [invocation_bounds]
-    if command.arguments:
-        arguments = _unique_bounds(text, command.arguments)
-        if arguments is None or arguments[0] < body_bounds[1]:
-            return None
-        windows.append(arguments)
+    windows = _command_windows(text, command, invocation_bounds)
+    if windows is None:
+        return None
     markers = source_markers(record) + source_markers(command.invocation, "invocation.")
     ranges = []
     cursor = 0
