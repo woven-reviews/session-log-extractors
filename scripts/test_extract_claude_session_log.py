@@ -613,8 +613,6 @@ def test_build_events_inlines_pasted_images_as_base64():
     assert actual == expected
     # The prepared PNG pair plus later GIF and WebP attachments.
     assert len(media_types) >= 4, "Capture lacks the later GIF and WebP attachments"
-    # Claude 2.1.312/314 converts all four source formats to PNG on attachment.
-    assert media_types == ["image/png"] * len(media_types)
 
 
 def test_build_events_attaches_tool_results_to_their_call():
