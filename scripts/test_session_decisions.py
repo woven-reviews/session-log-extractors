@@ -391,13 +391,18 @@ def test_claude_native_edited_approval_retains_both_plan_versions():
     assert edited["text"] == edited_asset
 
 
-def test_claude_plan_tool_error_does_not_establish_rejection():
-    for interaction in _claude_interactions():
-        if interaction[0]["name"] == claude_protocol.EXIT_PLAN_MODE:
-            call, record, result = interaction
-            break
-    else:
-        pytest.fail("Capture lacks a native plan activity")
+def test_claude_native_plan_tool_error_does_not_establish_rejection():
+    errors = []
+    for call, record, result in _claude_interactions():
+        content = result.get("content")
+        if (
+            call["name"] == claude_protocol.EXIT_PLAN_MODE
+            and isinstance(content, str)
+            and content.startswith("<tool_use_error>")
+        ):
+            errors.append((call, record, result))
+    assert errors, "Capture lacks the failed native plan presentation"
+    call, record, result = errors[0]
     assistants = []
     for entry in read_source(CLAUDE_TRANSCRIPT).entries:
         if entry.get("type") != claude_protocol.ASSISTANT_RECORD:
@@ -406,19 +411,11 @@ def test_claude_plan_tool_error_does_not_establish_rejection():
             if isinstance(block, dict) and block.get("id") == call["id"]:
                 assistants.append(entry)
     (assistant,) = assistants
-    # An out-of-mode tool error is a controlled boundary. The capture may
-    # complete plan reviews without making an invalid tool request.
-    result.update(
-        content="<tool_use_error>You are not in plan mode</tool_use_error>",
-        is_error=True,
-    )
-    record.pop("toolDenialKind", None)
-    record.pop("toolUseResult", None)
-
     session = claude.interpret_source(
         claude.ClaudeSource(CLAUDE_TRANSCRIPT, [assistant, record])
     )
-
+    assert result["is_error"] is True
+    assert "toolDenialKind" not in record
     (message,) = session["events"]
     (interpreted_call,) = message["tool_calls"]
     assert "plan_decisions" not in interpreted_call

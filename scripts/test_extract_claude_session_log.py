@@ -414,11 +414,14 @@ def test_native_skill_and_command_invocations_are_retained():
         if call["name"] == claude_protocol.SKILL_TOOL:
             calls.append(call)
     assert len(calls) >= 2
-    skills = set()
+    expected_skills = []
     for call in calls:
-        skills.add(call["skill"])
-    assert len(skills) < len(calls), "Capture lacks repeated use of one workspace skill"
-    assert skills <= set(session["skills_used"])
+        if call["skill"] not in expected_skills:
+            expected_skills.append(call["skill"])
+    assert len(expected_skills) < len(calls), (
+        "Capture lacks repeated use of one workspace skill"
+    )
+    assert session["skills_used"] == expected_skills
     submitted, command_name, arguments = workspace_command(entries)
     commands = []
     for event in session["events"]:
@@ -599,13 +602,19 @@ def test_build_events_inlines_pasted_images_as_base64():
     events = build_events(entries)
 
     actual = []
+    media_types = []
     for event in events:
         assert event["role"] == "user"
         group = []
         for image in event["images"]:
             group.append((image["data"], image["media_type"]))
+            media_types.append(image["media_type"])
         actual.append(group)
     assert actual == expected
+    # The prepared PNG pair plus later GIF and WebP attachments.
+    assert len(media_types) >= 4, "Capture lacks the later GIF and WebP attachments"
+    # Claude 2.1.312/314 converts all four source formats to PNG on attachment.
+    assert media_types == ["image/png"] * len(media_types)
 
 
 def test_build_events_attaches_tool_results_to_their_call():

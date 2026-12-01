@@ -560,7 +560,7 @@ def test_session_retains_recorded_skills_and_permission_lifecycle():
             if name not in recorded_skills:
                 recorded_skills.append(name)
     assert recorded_skills, "Capture lacks a recorded skill invocation"
-    assert session["skills_used"][: len(recorded_skills)] == recorded_skills
+    assert session["skills_used"] == recorded_skills
     decisions = []
     feedback = []
     for permission in session["permission_decisions"]:

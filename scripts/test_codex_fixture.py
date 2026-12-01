@@ -244,6 +244,7 @@ def test_native_patch_details_keep_added_content_diffs_and_long_paths():
     session = codex.interpret_source(source)
     assert len(session["patch_results"]) == len(expected)
     large_write_seen = False
+    large_writes = []
     for actual, native in zip(session["patch_results"], expected, strict=True):
         assert actual["id"] == native["id"]
         assert actual["stdout"] == native["stdout"]
@@ -254,6 +255,7 @@ def test_native_patch_details_keep_added_content_diffs_and_long_paths():
             recorded = native["changes"][change["path"]]
             if len(recorded.get("content", "").encode()) > 4096:
                 large_write_seen = True
+                large_writes.append(change["content"])
             assert change["change_type"] == recorded["type"]
             for field in ("content", "unified_diff", "move_path"):
                 assert (field in change) == (field in recorded)
@@ -262,6 +264,8 @@ def test_native_patch_details_keep_added_content_diffs_and_long_paths():
         assert len(actual["file_changes"]) == len(native["changes"])
         assert actual_paths == set(native["changes"])
     assert large_write_seen, "Capture lacks a literal native write over 4 KB"
+    prepared = (ASSETS / "literal-large.txt").read_text()
+    assert prepared in large_writes, "No large native write matches the prepared asset"
     long_paths = []
     for path in session["files_changed"]:
         if len(path.removeprefix("/tmp/CAPTURE_WORKSPACE/")) > 100:

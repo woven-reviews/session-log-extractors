@@ -125,13 +125,14 @@ def test_native_plan_proposals_use_full_session_id_and_preserve_call_ownership()
         message_i = activity["message_i"]
         call_index = activity["tool_call_index"]
         native_id = session["events"][message_i]["tool_calls"][call_index]["id"]
-        if native_id in successful_plans:
-            confirmed_plans.add(native_id)
-            call = envelope["events"][message_i]["tool_calls"][call_index]
-            assert call["input"] == created[native_id]
-            assert version["text"] == created[native_id]["file_text"]
-            assert call["plan_versions"] == [version]
-    assert confirmed_plans == successful_plans
+        # Every proposal must belong to a recorded create of the session plan file.
+        assert native_id in created, f"Proposal {native_id} has no native plan create"
+        confirmed_plans.add(native_id)
+        call = envelope["events"][message_i]["tool_calls"][call_index]
+        assert call["input"] == created[native_id]
+        assert version["text"] == created[native_id]["file_text"]
+        assert call["plan_versions"] == [version]
+    assert successful_plans <= confirmed_plans
 
 
 def _assert_native_refusals(source, session, envelope):
@@ -160,6 +161,8 @@ def _assert_native_refusals(source, session, envelope):
         != by_source["candidate"]["candidate_feedback"]
     )
     assert by_source["settings"]["explanation"]
+    # The capture's configured rule denies a shell command.
+    assert by_source["settings"]["action"]["tool_name"] == "bash"
     assert "candidate_feedback" not in by_source["settings"]
     for field in (
         "permission_refusals",
