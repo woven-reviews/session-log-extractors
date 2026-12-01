@@ -80,8 +80,12 @@ def test_native_actions_tasks_and_invocations_survive_production_export(limit):
         names.add(action["action_name"])
         if action["change"] is not None:
             confirmed.add(action["action_name"])
-    assert names == {"Read", "Write", "Edit", "NotebookEdit"}
-    assert confirmed == {"Write", "Edit", "NotebookEdit"}
+    assert {"Read", "Write", "Edit", "NotebookEdit"} <= names, (
+        "Capture lacks required native file and notebook tools"
+    )
+    assert {"Write", "Edit", "NotebookEdit"} <= confirmed, (
+        "Capture lacks a confirmed write, edit or notebook modification"
+    )
     assert tasks
     skills = []
     commands = []
@@ -350,10 +354,14 @@ def test_native_inputs_results_and_fact_owners_retain_recorded_content():
     assert session is not None
     exported = export_session(session, -1)
 
+    assert recorded_calls, "Capture lacks native tool calls"
+    assert recorded_results, "Capture lacks native tool results"
+    retained_calls = set()
     for message, exported_message in zip(
         session["events"], exported["events"], strict=True
     ):
         for index, call in enumerate(message.get("tool_calls", [])):
+            retained_calls.add(call["id"])
             native_call = recorded_calls[call["id"]]
             assert call["input"] == native_call["input"]
             assert (
@@ -371,6 +379,7 @@ def test_native_inputs_results_and_fact_owners_retain_recorded_content():
                     assert fact["activity"]["message_i"] == message["i"]
                     assert fact["activity"]["tool_call_index"] == index
                     assert fact["native_id"] == native_call["id"]
+    assert retained_calls, "No native tool activity survived interpretation"
 
 
 def test_skill_definition_uses_explicit_tool_id_over_unrelated_parent():

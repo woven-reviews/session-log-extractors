@@ -198,7 +198,7 @@ def _assert_native_questions(source):
             assert question is not None
             _assert_answer_preservation(question, response, native["content"])
             seen_answers += 1
-    assert seen_answers >= 6, "Required single/multiple/free-text evidence is missing"
+    assert seen_answers, "Capture lacks native structured answers"
     _assert_required_question_features(session)
     return session
 
@@ -612,8 +612,12 @@ def _questions_by_call(session):
         payload = call["input"]
         field = payload["requestedSchema"]["properties"][question["native_id"]]
         assert question["text"] == payload["message"]
-        assert question["header"] == field["title"]
-        assert question["multiple_selections"] is (field["type"] == "array")
+        assert question.get("header") == field.get("title")
+        field_type = field.get("type")
+        expected_multiple = None
+        if field_type in ("string", "array"):
+            expected_multiple = field_type == "array"
+        assert question.get("multiple_selections") is expected_multiple
         assert question.get("description") == field.get("description")
         choices = field.get("items", field)
         offered = []

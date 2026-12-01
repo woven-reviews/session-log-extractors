@@ -8,13 +8,12 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from claude_fixture import TRANSCRIPT
+from claude_fixture import TRANSCRIPT, large_read_interaction
 from codex_fixture import CHILD_TRANSCRIPT, question_interaction
 from codex_fixture import TRANSCRIPT as CODEX_TRANSCRIPT
 from copilot_fixture import SESSION_ID, STATE_ROOT, native_source, native_tool_source
 
 from session_log_extractors import (
-    claude_protocol,
     codex_protocol,
     copilot_protocol,
     copilot_sources,
@@ -31,36 +30,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "claude"
 
 def _recorded_claude_read_interaction():
     entries = claude.read_source(TRANSCRIPT).entries
-    read_interactions = []
-    for entry in entries:
-        if entry.get("type") == claude_protocol.ASSISTANT_RECORD:
-            for block in claude._content_blocks(entry):
-                if (
-                    isinstance(block, dict)
-                    and block.get("type") == claude_protocol.TOOL_USE_BLOCK
-                    and (block.get("name") == claude_protocol.READ_TOOL)
-                    and (
-                        Path(block["input"].get("file_path", "")).name
-                        == "multibyte.txt"
-                    )
-                ):
-                    read_interactions.append((entry, block))
-    assert len(read_interactions) == 1, "Expected one multibyte.txt Read"
-    ((assistant, call),) = read_interactions
-    result_messages = []
-    for entry in entries:
-        if entry.get("type") != claude_protocol.USER_RECORD:
-            continue
-        for block in claude._content_blocks(entry):
-            if (
-                isinstance(block, dict)
-                and block.get("type") == claude_protocol.TOOL_RESULT_BLOCK
-            ):
-                if block.get("tool_use_id") == call["id"]:
-                    result_messages.append(entry)
-                    break
-    assert len(result_messages) == 1, "Expected one result for the selected Read"
-    (result,) = result_messages
+    assistant, result, call = large_read_interaction(entries)
     return ClaudeSource(TRANSCRIPT, [assistant, result]), call
 
 

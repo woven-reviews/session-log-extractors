@@ -6,17 +6,46 @@ from session_log_extractors import codex_protocol
 from session_log_extractors.codex_sources import load_entries
 
 ROOT = Path(__file__).parent / "fixtures" / "codex" / "0.166.0"
-TRANSCRIPT = (
-    ROOT
-    / "native"
-    / "rollout-2026-10-30T15-49-18-01a18e5c-0900-7111-91f6-195916aa5e3c.jsonl"
-)
-CHILD_TRANSCRIPT = (
-    ROOT
-    / "native"
-    / "rollout-2026-10-30T15-53-14-01a18e5f-a3ec-7360-a6f5-c31e4e8ebb77.jsonl"
-)
 ASSETS = ROOT / "assets"
+
+
+def captured_rollouts(native):
+    """Select the parent and child using their recorded thread relationship."""
+    parents = []
+    children = []
+    for path in sorted(native.glob("*.jsonl")):
+        entries = load_entries(path)
+        headers = []
+        for entry in entries:
+            if entry.get("type") == codex_protocol.SESSION_META:
+                headers.append(entry["payload"])
+        assert headers, f"Capture lacks session_meta in {path.name}"
+        header = headers[0]
+        if header.get("parent_thread_id"):
+            children.append((path, header))
+        else:
+            parents.append((path, header, entries))
+    assert len(parents) == 1, "Capture must contain exactly one parent rollout"
+    parent_path, parent, entries = parents[0]
+    child_ids = set()
+    for entry in entries:
+        payload = entry["payload"]
+        item = payload.get("item", {})
+        if item.get("type") == codex_protocol.SUBAGENT_ACTIVITY:
+            child_ids.add(item["agent_thread_id"])
+    assert len(child_ids) == 1, "Capture must record exactly one spawned child thread"
+    assert len(children) == 1, "Capture must contain exactly one child rollout"
+    child_path, child = children[0]
+    assert child["id"] in child_ids, (
+        "Child rollout must match the recorded spawned thread"
+    )
+    assert child["parent_thread_id"] == parent["id"], (
+        "Child must name the recorded parent"
+    )
+    return parent_path, child_path
+
+
+TRANSCRIPT, CHILD_TRANSCRIPT = captured_rollouts(ROOT / "native")
 
 
 def response_items(entries, kind):
