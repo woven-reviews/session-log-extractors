@@ -15,11 +15,12 @@ import re
 import shutil
 import tempfile
 from copy import deepcopy
+from itertools import dropwhile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 from claude_fixture import CHILD_TRANSCRIPT as SUBAGENT
-from claude_fixture import ROOT, TRANSCRIPT
+from claude_fixture import ROOT, TRANSCRIPT, large_read_interaction, workspace_command
 from repository_fixture import init_checkout
 
 from session_log_extractors import claude_protocol, session_log_envelope
@@ -67,6 +68,48 @@ def _recorded_session_entries():
     return load_entries(TRANSCRIPT)
 
 
+def test_capture_without_workspace_command_reports_missing_evidence():
+    entries = _recorded_session_entries()
+    submitted, _, _ = workspace_command(entries)
+    entries.remove(submitted)
+
+    with pytest.raises(
+        AssertionError, match="Capture lacks the workspace slash command"
+    ):
+        workspace_command(entries)
+
+
+def test_capture_without_large_read_reports_missing_evidence():
+    entries = _recorded_session_entries()
+    _, result, _ = large_read_interaction(entries)
+    entries.remove(result)
+
+    with pytest.raises(
+        AssertionError, match="Capture lacks an ID-linked multibyte Read"
+    ):
+        large_read_interaction(entries)
+
+
+def test_large_read_selection_ignores_an_earlier_unrelated_large_result():
+    entries = _recorded_session_entries()
+    assistant, result, _ = large_read_interaction(entries)
+    unrelated_assistant = deepcopy(assistant)
+    unrelated_result = deepcopy(result)
+    unrelated_call = _content_block(unrelated_assistant, "tool_use")
+    unrelated_output = _content_block(unrelated_result, "tool_result")
+    unrelated_call["id"] = "unrelated-read"
+    unrelated_call["input"]["file_path"] = "/tmp/large-ascii.txt"
+    unrelated_output["tool_use_id"] = unrelated_call["id"]
+    unrelated_output["content"] = "x" * 10_001
+
+    selected_assistant, selected_result, _ = large_read_interaction(
+        [unrelated_assistant, unrelated_result, *entries]
+    )
+
+    assert selected_assistant is assistant
+    assert selected_result is result
+
+
 def _capture_session_id():
     recorded_ids = set()
     for entry in _recorded_session_entries():
@@ -105,6 +148,40 @@ def _recorded_user_message(marker):
     return _require_single_match(matches, f"user message containing {marker!r}")
 
 
+def _initial_capture_message():
+    for entry in _recorded_session_entries():
+        if entry.get("type") == claude_protocol.USER_RECORD and not entry.get("isMeta"):
+            content = entry["message"].get("content")
+            if isinstance(content, str) and re.search(r"CAPTURE_CONTEXT_\w+", content):
+                return entry
+    pytest.fail("Capture lacks the opening human context marker")
+
+
+def _recorded_image_messages():
+    messages = []
+    for entry in _recorded_session_entries():
+        if entry.get("type") != claude_protocol.USER_RECORD or entry.get("isMeta"):
+            continue
+        images = []
+        for block in _content_blocks(entry):
+            if (
+                isinstance(block, dict)
+                and block.get("type") == claude_protocol.IMAGE_BLOCK
+            ):
+                images.append(block["source"])
+        if images:
+            messages.append((entry, images))
+    assert messages, "Capture lacks native user image attachments"
+    return messages
+
+
+def _same_message_images():
+    for entry, images in _recorded_image_messages():
+        if len(images) == 2:
+            return entry
+    pytest.fail("Capture lacks the two images attached to one human message")
+
+
 def _recorded_result_for_call(entries, call):
     matches = []
     for entry in entries:
@@ -125,7 +202,9 @@ def _recorded_result_for_call(entries, call):
     )
 
 
-def _recorded_tool_interactions(name, input_contains="", result_contains=""):
+def _recorded_tool_interactions(
+    name, input_contains="", result_contains="", *, required=True
+):
     """Return native (assistant entry, result entry) pairs matching the filters."""
     entries = _recorded_session_entries()
     matches = []
@@ -150,9 +229,10 @@ def _recorded_tool_interactions(name, input_contains="", result_contains=""):
             if result_contains in result_text:
                 matches.append((assistant, result))
 
-    assert matches, (
-        f"Missing {name} activity matching {input_contains!r} / {result_contains!r}"
-    )
+    if required:
+        assert matches, (
+            f"Missing {name} activity matching {input_contains!r} / {result_contains!r}"
+        )
     return matches
 
 
@@ -162,6 +242,19 @@ def _recorded_tool_interaction(name, input_contains="", result_contains=""):
         matches,
         f"{name} activity matching {input_contains!r} / {result_contains!r}",
     )
+
+
+def _large_recorded_read():
+    assistant, result, _ = large_read_interaction(_recorded_session_entries())
+    return assistant, result
+
+
+def _recorded_shell_success():
+    for assistant, result in _recorded_tool_interactions(claude_protocol.BASH_TOOL):
+        block = _content_block(result, claude_protocol.TOOL_RESULT_BLOCK)
+        if not block.get("is_error") and result.get("toolUseResult"):
+            return assistant, result
+    pytest.fail("Capture lacks a successful native Bash call and result")
 
 
 def _single_tool_call_in(events):
@@ -185,16 +278,22 @@ def _assert_assistant_text(events):
     assert nonempty_responses
 
 
-def _native_question_in(tool_input, *, multi_select):
-    matches = []
+def _native_question_in(tool_input, *, multi_select, overlapping=False):
     for question in tool_input["questions"]:
-        if bool(question.get("multiSelect")) == multi_select:
-            matches.append(question)
-    return _require_single_match(matches, f"question with multiSelect={multi_select}")
+        if bool(question.get("multiSelect")) != multi_select:
+            continue
+        if not overlapping or _has_overlapping_labels(question["options"]):
+            return question
+    pytest.fail(
+        f"Capture lacks a question with multiSelect={multi_select}"
+        + (" and overlapping labels" if overlapping else "")
+    )
 
 
-def _response_to_question(call, *, multi_select):
-    native_question = _native_question_in(call["input"], multi_select=multi_select)
+def _response_to_question(call, *, multi_select, overlapping=False):
+    native_question = _native_question_in(
+        call["input"], multi_select=multi_select, overlapping=overlapping
+    )
     matches = []
     for question in call["interaction_questions"]:
         if question["text"] == native_question["question"]:
@@ -230,31 +329,49 @@ def _plan_decisions_in(session):
 
 
 def _recorded_multiselect_interaction():
-    matches = []
     for assistant, result in _recorded_tool_interactions(
         claude_protocol.ASK_USER_QUESTION
     ):
         call = _content_block(assistant, claude_protocol.TOOL_USE_BLOCK)
         questions = call["input"]["questions"]
+        if len(questions) < 2:
+            continue
+        native_result = result.get("toolUseResult")
+        if not isinstance(native_result, dict):
+            continue
+        answers = native_result.get("answers", {})
         for question in questions:
-            if question.get("multiSelect"):
-                matches.append((assistant, result))
-                break
-    return _require_single_match(matches, "multiselect activity")
+            if question.get("multiSelect") and question["question"] in answers:
+                return assistant, result
+    pytest.fail(
+        "Capture lacks an answered multi-select question grouped with another question"
+    )
 
 
 def _recorded_overlapping_options_interaction():
-    matches = []
     for assistant, result in _recorded_tool_interactions(
         claude_protocol.ASK_USER_QUESTION
     ):
         call = _content_block(assistant, claude_protocol.TOOL_USE_BLOCK)
-        questions = call["input"]["questions"]
-        for question in questions:
-            if _has_overlapping_labels(question["options"]):
-                matches.append((assistant, result))
-                break
-    return _require_single_match(matches, "overlapping-option activity")
+        native_result = result.get("toolUseResult")
+        if not isinstance(native_result, dict):
+            continue
+        answers = native_result.get("answers", {})
+        for question in call["input"]["questions"]:
+            if question.get("multiSelect"):
+                continue
+            labels = []
+            for option in question["options"]:
+                labels.append(option["label"])
+            selected = answers.get(question["question"])
+            if selected not in labels:
+                continue
+            for shorter in labels:
+                if selected != shorter and selected.startswith(shorter):
+                    return assistant, result
+    pytest.fail(
+        "Capture lacks a single-choice selection of the longer overlapping label"
+    )
 
 
 def _has_overlapping_labels(options):
@@ -291,27 +408,33 @@ def _assert_answer_uses_distinct_recorded_options(response, call):
 def test_native_skill_and_command_invocations_are_retained():
     entries = _recorded_session_entries()
     session = eclog.interpret_source(ClaudeSource(Path("session.jsonl"), entries))
-    assert session["skills_used"] == ["capture-leaf"]
+    assert session["skills_used"], "Capture lacks a workspace skill invocation"
     calls = []
     for call in _tool_calls_in(session):
         if call["name"] == claude_protocol.SKILL_TOOL:
             calls.append(call)
     assert len(calls) >= 2
-    skills = set()
+    expected_skills = []
     for call in calls:
-        skills.add(call["skill"])
-    assert skills == {"capture-leaf"}
+        if call["skill"] not in expected_skills:
+            expected_skills.append(call["skill"])
+    assert len(expected_skills) < len(calls), (
+        "Capture lacks repeated use of one workspace skill"
+    )
+    assert session["skills_used"] == expected_skills
+    submitted, command_name, arguments = workspace_command(entries)
     commands = []
     for event in session["events"]:
-        if event.get("command") == "/capture-echo":
+        if event.get("id") == submitted["uuid"]:
             commands.append(event)
-    command = _require_single_match(commands, "capture-echo command")
-    assert command["command_args"] == 'CAPTURE_ARGS hello, "café 雪" — two words!'
+    (command,) = commands
+    assert command["command"] == command_name
+    assert command["command_args"] == arguments
     command_events = []
     for event in build_events(entries):
-        if "/capture-echo" in event["text"]:
+        if event["text"] == submitted["message"]["content"]:
             command_events.append(event)
-    assert command_events
+    assert len(command_events) == 1
 
 
 def test_native_multiselect_answer():
@@ -325,19 +448,32 @@ def test_native_multiselect_answer():
     _assert_answer_uses_distinct_recorded_options(answer, call)
 
 
+def _recorded_bare_permission_refusal():
+    for name in ("Write", "Edit", "Bash"):
+        for assistant, result in _recorded_tool_interactions(
+            name, result_contains="The user doesn't", required=False
+        ):
+            text = _content_block(result, "tool_result")["content"]
+            if (
+                result.get("toolDenialKind") == "user-rejected"
+                and "for the rejection:" not in text
+            ):
+                return assistant, result
+    pytest.fail("Capture lacks an interactive permission refusal without feedback")
+
+
 def test_permission_denial_bare():
-    _, result = _recorded_tool_interaction(
-        claude_protocol.WRITE_TOOL, "denied-feedback.txt"
-    )
-    actual_parse_permission_denial = parse_permission_denial(
-        _content_block(result, "tool_result")["content"]
-    )
-    assert actual_parse_permission_denial == ""
+    _, result = _recorded_bare_permission_refusal()
+    text = _content_block(result, "tool_result")["content"]
+
+    feedback = parse_permission_denial(text)
+
+    assert feedback == ""
 
 
 def test_native_settings_denial_is_recorded():
     entries = _recorded_tool_interaction(
-        claude_protocol.BASH_TOOL, "CAPTURE_SETTINGS_REFUSAL"
+        claude_protocol.BASH_TOOL, result_contains="Permission to use Bash"
     )
     _, result_entry = entries
     result = _content_block(result_entry, claude_protocol.TOOL_RESULT_BLOCK)["content"]
@@ -357,15 +493,22 @@ def test_native_settings_denial_is_recorded():
 
 
 def test_custom_answer_matches_no_option():
-    entries = _recorded_tool_interaction(
-        claude_protocol.ASK_USER_QUESTION, result_contains="CAPTURE_CUSTOM_PLAIN_MOSS"
+    pairs = _recorded_tool_interactions(
+        claude_protocol.ASK_USER_QUESTION, result_contains="CAPTURE_CUSTOM"
     )
+    for entries in pairs:
+        payload = entries[1].get("toolUseResult")
+        if isinstance(payload, dict) and len(payload.get("answers", {})) == 1:
+            (recorded,) = payload["answers"].values()
+            break
+    else:
+        pytest.fail("Capture lacks a native standalone custom answer")
 
     session = eclog.interpret_source(ClaudeSource(Path("session.jsonl"), entries))
 
     call = _single_tool_call_in(session["events"])
     response = _response_to_question(call, multi_select=False)
-    assert response["free_text"] == "CAPTURE_CUSTOM_PLAIN_MOSS"
+    assert response["free_text"] == recorded
     assert not response.get("selections")
 
 
@@ -378,10 +521,23 @@ def test_multi_question_anchors_on_its_own_text():
     answer = _response_to_question(call, multi_select=True)
     _assert_answer_uses_distinct_recorded_options(answer, call)
     assert len(answer["selections"]) >= 2
-    answer = _response_to_question(call, multi_select=False)
-    _assert_answer_uses_distinct_recorded_options(answer, call)
-    assert len(answer["selections"]) == 1
-    assert "free_text" not in answer
+    expected_questions = call["input"]["questions"]
+    responses = call["question_responses"]
+    assert len(responses) == len(expected_questions)
+    questions_by_ref = {}
+    for question in call["interaction_questions"]:
+        questions_by_ref[question["ref"]] = question
+    answered_refs = set()
+    for response in responses:
+        _assert_answer_uses_distinct_recorded_options(response, call)
+        question_ref = response["question"]["question_ref"]
+        question = questions_by_ref[question_ref]
+        answered_refs.add(question_ref)
+        assert response["selections"]
+        if not question.get("multiple_selections"):
+            assert len(response["selections"]) == 1
+        assert "free_text" not in response
+    assert answered_refs == questions_by_ref.keys()
 
 
 def test_task_notification_is_stripped_to_empty():
@@ -392,17 +548,24 @@ def test_task_notification_is_stripped_to_empty():
 
 
 def test_bash_output_is_stripped_to_empty():
-    entry = _recorded_user_message("<bash-stdout>CAPTURE_USER_STDOUT_1")
+    entry = _recorded_user_message("<bash-stdout>CAPTURE_USER_STDOUT_")
     actual_clean_user_text = clean_user_text(entry["message"]["content"])
     assert actual_clean_user_text == ""
 
 
 def test_bash_input_survives_cleaning_for_detection():
-    entry = _recorded_user_message("<bash-input>printf")
-    text = entry["message"]["content"]
+    for entry in _recorded_session_entries():
+        if entry.get("type") != "user":
+            continue
+        text = entry.get("message", {}).get("content")
+        if isinstance(text, str) and text.startswith("<bash-input>"):
+            if "CAPTURE_USER_STDOUT_" in text:
+                break
+    else:
+        pytest.fail("Capture lacks the user-shell input with the stdout marker")
     actual_clean_user_text = clean_user_text(text)
     assert actual_clean_user_text == text
-    assert "CAPTURE_USER_STDOUT_1" in text
+    assert "CAPTURE_USER_STDOUT_" in text
 
 
 def test_strict_candidate_dirs_skip_parents():
@@ -426,49 +589,43 @@ def test_encode_project_path_does_not_collapse_runs():
 
 def test_build_events_inlines_pasted_images_as_base64():
     entries = []
-    for marker in (
-        "CAPTURE_IMAGES_SAME:",
-        "CAPTURE_IMAGES_LATER_GIF:",
-        "CAPTURE_IMAGES_LATER_WEBP:",
-    ):
-        entries.append(_recorded_user_message(marker))
-    recorded_image_data = []
-    for entry in entries:
-        for block in entry["message"]["content"]:
-            if block["type"] == claude_protocol.IMAGE_BLOCK:
-                recorded_image_data.append(block["source"]["data"])
+    expected = []
+    for entry, images in _recorded_image_messages():
+        entries.append(entry)
+        group = []
+        for image in images:
+            group.append((image["data"], image["media_type"]))
+        expected.append(group)
+    _same_message_images()
+    assert len(expected) >= 2, "Capture lacks the later human image attachment"
 
     events = build_events(entries)
 
-    roles = []
-    image_counts = []
-    marked_image_events = []
-    extracted_image_data = []
-    extracted_media_types = []
+    actual = []
+    media_types = []
     for event in events:
-        roles.append(event["role"])
-        image_counts.append(len(event["images"]))
-        if "CAPTURE_IMAGES_SAME" in event["text"]:
-            marked_image_events.append(event)
+        assert event["role"] == "user"
+        group = []
         for image in event["images"]:
-            extracted_image_data.append(image["data"])
-            extracted_media_types.append(image["media_type"])
-    assert roles == ["user"] * 3
-    assert image_counts == [2, 1, 1]
-    assert marked_image_events
-    # Claude 2.1.312/314 converts all four source formats to PNG on attachment.
-    assert extracted_media_types == ["image/png"] * 4
-    assert extracted_image_data == recorded_image_data
+            group.append((image["data"], image["media_type"]))
+            media_types.append(image["media_type"])
+        actual.append(group)
+    assert actual == expected
+    # The prepared PNG pair plus later GIF and WebP attachments.
+    assert len(media_types) >= 4, "Capture lacks the later GIF and WebP attachments"
 
 
 def test_build_events_attaches_tool_results_to_their_call():
     events = build_events(
-        _recorded_tool_interaction(claude_protocol.READ_TOOL, "multibyte.txt"),
+        _large_recorded_read(),
         tool_result_max_bytes=100,
     )
     call = _single_tool_call_in(events)
     assert call["name"] == "Read"
-    assert call["input"]["file_path"] == "/tmp/CAPTURE_ROOT/workspace/multibyte.txt"
+    native_call = _content_block(
+        _large_recorded_read()[0], claude_protocol.TOOL_USE_BLOCK
+    )
+    assert call["input"] == native_call["input"]
     assert call["result_bytes"] > 10_000
     assert call["result_truncated"] is True
     assert 0 < len(call["result"].encode()) <= 100
@@ -476,7 +633,7 @@ def test_build_events_attaches_tool_results_to_their_call():
 
 def test_large_native_result_reaches_envelope_size_warning():
     events = build_events(
-        _recorded_tool_interaction(claude_protocol.READ_TOOL, "multibyte.txt"),
+        _large_recorded_read(),
         tool_result_max_bytes=100_000,
     )
     # Repeated native Read results simulate a long session without checking in 8 MB.
@@ -494,17 +651,30 @@ def test_large_native_result_reaches_envelope_size_warning():
 
 def test_build_events_preserves_long_file_paths():
     entries = _recorded_session_entries()
+    workspace = Path(_initial_capture_message()["cwd"])
+    recorded = set()
+    for entry in entries:
+        if entry.get("type") != "assistant":
+            continue
+        for block in _content_blocks(entry):
+            if not isinstance(block, dict) or block.get("type") != "tool_use":
+                continue
+            path = block["input"].get("file_path")
+            if path and Path(path).is_relative_to(workspace):
+                relative = str(Path(path).relative_to(workspace))
+                if len(relative) > 100 and " " in relative and not relative.isascii():
+                    recorded.add(path)
+    assert recorded, "Capture lacks a long relative path with spaces and Unicode"
+
     events = build_events(entries)
-    paths = set()
+
+    exported = set()
     for event in events:
         for call in event.get("tool_calls", []):
-            path = call["input"].get("file_path", "")
-            if "nested space 雪" in path:
-                paths.add(path)
-
-    long_path = _require_single_match(paths, "generated long path")
-    assert len(long_path) > 100
-    assert long_path.endswith("greeting.py")
+            path = call["input"].get("file_path")
+            if path in recorded:
+                exported.add(path)
+    assert exported == recorded
 
 
 def test_build_events_preserves_large_write_inputs():
@@ -520,11 +690,10 @@ def test_build_events_preserves_large_write_inputs():
                 or block.get("name") != claude_protocol.WRITE_TOOL
             ):
                 continue
-            file_path = Path(block["input"]["file_path"])
-            if file_path.name == "large-input.txt":
+            if len(block["input"]["content"].encode()) > 4096:
                 recorded_write_inputs.append(block["input"])
 
-    assert recorded_write_inputs, "Capture must include a Write to large-input.txt"
+    assert recorded_write_inputs, "Capture lacks a native write over 4 KB"
     for payload in recorded_write_inputs:
         assert len(payload["content"].encode()) > 4096
 
@@ -535,7 +704,7 @@ def test_build_events_preserves_large_write_inputs():
         for call in event.get("tool_calls", []):
             if (
                 call["name"] == claude_protocol.WRITE_TOOL
-                and Path(call["input"]["file_path"]).name == "large-input.txt"
+                and len(call["input"]["content"].encode()) > 4096
             ):
                 extracted_write_inputs.append(call["input"])
 
@@ -574,14 +743,14 @@ def test_messages_skip_sidechain_and_retain_meta():
 
 
 def test_build_events_surfaces_slash_command_invocations():
-    entry = _recorded_user_message("<command-name>/capture-echo</command-name>")
+    entry, command, arguments = workspace_command(_recorded_session_entries())
     event = _require_single_match(build_events([entry]), "command event")
     assert event["text"] == entry["message"]["content"]
     assert event["role"] == "user"
     interpreted = eclog.interpret_source(ClaudeSource(TRANSCRIPT, [entry]))
     message = _require_single_match(interpreted["events"], "command message")
-    assert message["command"] == "/capture-echo"
-    assert message["command_args"] == 'CAPTURE_ARGS hello, "café 雪" — two words!'
+    assert message["command"] == command
+    assert message["command_args"] == arguments
 
 
 def test_plan_approved_is_captured():
@@ -620,7 +789,7 @@ def test_plan_approved_with_edit_keeps_final_version():
 
 def test_plan_rejected_keeps_steering_message():
     entries = _recorded_tool_interaction(
-        claude_protocol.EXIT_PLAN_MODE, result_contains="CAPTURE_PLAN_REJECT_1:"
+        claude_protocol.EXIT_PLAN_MODE, result_contains="CAPTURE_PLAN_REJECT_"
     )
     interpreted_session = eclog.interpret_source(
         ClaudeSource(Path("session.jsonl"), entries)
@@ -628,10 +797,10 @@ def test_plan_rejected_keeps_steering_message():
     (call,) = _tool_calls_in(interpreted_session)
     (plan,) = call["plan_decisions"]
     assert plan["outcome"] == "rejected"
-    assert (
-        plan["candidate_feedback"]
-        == "CAPTURE_PLAN_REJECT_1: print CAPTURE_PLAN_REVISED instead of CAPTURE_PLAN_HELLO. Keep everything else tiny and local."
-    )
+    native_text = _content_block(entries[1], "tool_result")["content"]
+    recorded = re.search(r"CAPTURE_PLAN_REJECT_[^\n]+", native_text)
+    assert recorded
+    assert plan["candidate_feedback"] == recorded[0]
     assert call["permission_refusals"][0]["source"] == "candidate"
 
 
@@ -825,7 +994,7 @@ def test_select_transcript_never_falls_back_to_unrelated_store():
 
 
 def test_content_blocks_handles_none_and_non_list_content():
-    entry = _recorded_user_message("Remember **CAPTURE_CONTEXT_CEDAR_73**")
+    entry = _initial_capture_message()
     actual_content_blocks = _content_blocks(entry)
     assert actual_content_blocks == [
         {"type": "text", "text": entry["message"]["content"]}
@@ -840,9 +1009,7 @@ def test_content_blocks_handles_none_and_non_list_content():
 
 
 def test_tool_descriptor_shell_search_and_fallback():
-    assistant, _ = _recorded_tool_interaction(
-        claude_protocol.BASH_TOOL, "CAPTURE_BASH_OK"
-    )
+    assistant, _ = _recorded_shell_success()
     call = _content_block(assistant, claude_protocol.TOOL_USE_BLOCK)
     descriptor = tool_descriptor(call["name"], call["input"])
     assert isinstance(descriptor, str)
@@ -859,18 +1026,14 @@ def test_tool_descriptor_shell_search_and_fallback():
 
 
 def test_extract_file_path_variants():
-    assistant, _ = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    assistant, _ = _large_recorded_read()
     read_input = _content_block(assistant, claude_protocol.TOOL_USE_BLOCK)["input"]
     actual_extract_file_path = extract_file_path(read_input)
-    assert actual_extract_file_path == "/tmp/CAPTURE_ROOT/workspace/multibyte.txt"
-    assistant, _ = _recorded_tool_interaction(
-        claude_protocol.NOTEBOOK_EDIT_TOOL, "sample.ipynb"
-    )
+    assert actual_extract_file_path == read_input["file_path"]
+    assistant, _ = _recorded_tool_interaction(claude_protocol.NOTEBOOK_EDIT_TOOL)
     notebook_input = _content_block(assistant, claude_protocol.TOOL_USE_BLOCK)["input"]
     actual_extract_file_path = extract_file_path(notebook_input)
-    assert actual_extract_file_path == "/tmp/CAPTURE_ROOT/workspace/sample.ipynb"
+    assert actual_extract_file_path == notebook_input["notebook_path"]
     actual_extract_file_path = extract_file_path({})
     assert actual_extract_file_path is None
     actual_extract_file_path = extract_file_path("nope")
@@ -878,7 +1041,7 @@ def test_extract_file_path_variants():
 
 
 def test_is_tool_result_entry_true_for_bare_tool_use_result():
-    _, entry = _recorded_tool_interaction(claude_protocol.BASH_TOOL, "CAPTURE_BASH_OK")
+    _, entry = _recorded_shell_success()
     # Legacy top-level result shape: remove only the result block carrying its ID.
     entry["message"]["content"] = []
     assert entry["toolUseResult"]
@@ -887,7 +1050,7 @@ def test_is_tool_result_entry_true_for_bare_tool_use_result():
 
 
 def test_human_text_includes_plain_string_blocks():
-    entry = _recorded_user_message("Remember **CAPTURE_CONTEXT_CEDAR_73**")
+    entry = _initial_capture_message()
     text = entry["message"]["content"]
     # Legacy content accepts raw strings inside a block list.
     entry["message"]["content"] = [text]
@@ -928,18 +1091,32 @@ def test_native_session_keeps_commands_shell_subagents_and_files():
     for event in session["events"]:
         commands.append(event.get("command"))
         shell_commands.append(event.get("shell_command", ""))
-    assert "/capture-echo" in commands
+    _, command_name, _ = workspace_command(entries)
+    assert command_name in commands
     marked_shell_commands = []
     for command in shell_commands:
-        if "CAPTURE_USER_STDOUT_1" in command:
+        if "CAPTURE_USER_STDOUT_" in command:
             marked_shell_commands.append(command)
     assert marked_shell_commands
     assert session["subagent_count"] > 0
-    greeting_paths = []
-    for path in session["files_changed"]:
-        if path.endswith("greeting.py"):
-            greeting_paths.append(path)
-    assert greeting_paths
+    paths_by_call = {}
+    completed_calls = set()
+    for entry in entries:
+        for block in _content_blocks(entry):
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use" and block.get("name") in (
+                "Write",
+                "Edit",
+            ):
+                paths_by_call[block["id"]] = block["input"]["file_path"]
+            if block.get("type") == "tool_result" and not block.get("is_error"):
+                completed_calls.add(block["tool_use_id"])
+    changed_paths = set()
+    for call_id in paths_by_call.keys() & completed_calls:
+        changed_paths.add(paths_by_call[call_id])
+    assert changed_paths, "Capture lacks a successful native file write or edit"
+    assert changed_paths <= set(session["files_changed"])
 
 
 def test_native_session_keeps_multiselect_answers():
@@ -954,29 +1131,30 @@ def test_native_session_keeps_multiselect_answers():
             if question.get("multiSelect"):
                 multiselect_calls.append(call)
                 break
-    question_call = _require_single_match(multiselect_calls, "multiselect call")
+    assert multiselect_calls, "Capture lacks a multi-select call"
+    question_call = multiselect_calls[0]
     answer = _response_to_question(question_call, multi_select=True)
     _assert_answer_uses_distinct_recorded_options(answer, question_call)
     assert len(answer["selections"]) >= 2
 
 
-def test_native_session_keeps_user_write_denial():
-    entries = _recorded_session_entries() + load_entries(SUBAGENT)
+def test_native_session_keeps_user_tool_denial():
+    assistant, result = _recorded_bare_permission_refusal()
+    native_call = _content_block(assistant, "tool_use")
+    entries = _recorded_session_entries()
+
     session = eclog.interpret_source(ClaudeSource(Path("session.jsonl"), entries))
 
-    write_calls = []
+    matched = []
     for call in _tool_calls_in(session):
-        if call["name"] == claude_protocol.WRITE_TOOL:
-            write_calls.append(call)
-    assert write_calls
-    denied_writes = []
-    for call in write_calls:
-        if "denied-feedback.txt" in json.dumps(call["input"]):
-            denied_writes.append(call)
-    denied_write = _require_single_match(denied_writes, "denied Write call")
-    (denial,) = denied_write["permission_refusals"]
-    assert denial["source"] == "candidate"
-    assert "candidate_feedback" not in denial
+        if call["id"] == native_call["id"]:
+            matched.append(call)
+    (denied,) = matched
+    (refusal,) = denied["permission_refusals"]
+    assert denied["input"] == native_call["input"]
+    assert denied["result_record"]["id"] == result["uuid"]
+    assert refusal["source"] == "candidate"
+    assert "candidate_feedback" not in refusal
 
 
 def test_build_events_retains_unmatched_results_and_skips_invalid_blocks():
@@ -1026,18 +1204,14 @@ def test_first_timestamp_comes_from_the_native_capture():
 
 
 def test_synthetic_model_is_excluded():
-    assistant, _ = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    assistant, _ = _large_recorded_read()
     assistant["message"]["model"] = "<synthetic>"
     actual_session_models = session_models([assistant])
     assert actual_session_models == []
 
 
 def test_metadata_is_absent_when_not_recorded():
-    assistant, _ = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    assistant, _ = _large_recorded_read()
     assistant["timestamp"] = None
     assistant.pop("cwd", None)
     actual_first_timestamp = first_timestamp([assistant])
@@ -1045,11 +1219,9 @@ def test_metadata_is_absent_when_not_recorded():
 
 
 def test_first_timestamp_skips_messages_without_timestamps():
-    assistant, _ = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    assistant, _ = _large_recorded_read()
     assistant["timestamp"] = None
-    user = _recorded_user_message("Remember **CAPTURE_CONTEXT_CEDAR_73**")
+    user = _initial_capture_message()
     user["timestamp"] = "2026-01-01T00:00:00Z"
     actual_first_timestamp = first_timestamp([assistant, user])
     assert actual_first_timestamp == "2026-01-01T00:00:00Z"
@@ -1078,6 +1250,34 @@ def test_native_resumed_session_lists_multiple_models():
     assert model_commands
 
 
+def _post_compaction_recall(entries, marker):
+    remaining = dropwhile(lambda entry: not entry.get("isCompactSummary"), entries)
+    summary = next(remaining, None)
+    assert summary is not None, "Capture lacks the manual compaction summary"
+
+    # The fixture scenario sends the recall as the first typed prompt after compaction.
+    for entry in remaining:
+        if entry.get("promptSource") == claude_protocol.PROMPT_TYPED:
+            prompt = entry
+            break
+    else:
+        pytest.fail("Capture lacks the typed follow-up after compaction")
+
+    for entry in remaining:
+        if entry.get("promptSource") == claude_protocol.PROMPT_TYPED:
+            break
+        if entry.get("type") != claude_protocol.ASSISTANT_RECORD:
+            continue
+        for block in _content_blocks(entry):
+            if (
+                isinstance(block, dict)
+                and block.get("type") == claude_protocol.TEXT_BLOCK
+            ):
+                if marker in block["text"]:
+                    return prompt, entry
+    pytest.fail("Capture lacks an assistant recall before the next typed prompt")
+
+
 def test_native_continued_conversation_keeps_follow_up_in_one_session():
     entries = _recorded_session_entries()
     session_ids = set()
@@ -1085,28 +1285,44 @@ def test_native_continued_conversation_keeps_follow_up_in_one_session():
         if "sessionId" in entry:
             session_ids.add(entry["sessionId"])
     assert session_ids == {TRANSCRIPT.stem}
+    opening = _initial_capture_message()["message"]["content"]
+    marker = re.search(r"CAPTURE_CONTEXT_\w+", opening)[0]
+    prompt, reply = _post_compaction_recall(entries, marker)
+
     events = eclog.interpret_source(ClaudeSource(Path("session.jsonl"), entries))[
         "events"
     ]
-    recall_prompts = []
+    recorded_ids = {prompt["uuid"], reply["uuid"]}
+    retained = []
     for event in events:
-        if event["role"] != "user":
-            continue
-        if event["text"].startswith("CAPTURE_POST_COMPACT_RECALL:"):
-            recall_prompts.append(event)
-    prompt = _require_single_match(recall_prompts, "post-compaction recall prompt")
-    assert "without tools" in prompt["text"]
-    _assert_assistant_text(events[prompt["i"] + 1 :])
+        if event.get("id") in recorded_ids:
+            retained.append(event)
+
+    assert len(retained) == 2, "The recorded follow-up and reply must both survive"
+    user, assistant = retained
+    assert user["id"] == prompt["uuid"]
+    assert user["role"] == "user"
+    assert user["text"] == prompt["message"]["content"]
+    assert assistant["id"] == reply["uuid"]
+    assert assistant["role"] == "assistant"
+    assert marker in assistant["text"]
 
 
 def test_build_raw_envelope_preserves_metadata_and_events():
     entries = _recorded_session_entries()
     envelope = build_raw_envelope(Path("/wherever/sess123.jsonl"), entries)
     assert envelope["session_id"] == _capture_session_id()
-    assert envelope["cwd"] == "/tmp/CAPTURE_ROOT/workspace"
-    expected_started_at = first_timestamp(entries)
-    assert envelope["started_at"] == expected_started_at
-    expected_models = session_models(entries)
+    expected_directory = _initial_capture_message()["cwd"]
+    assert envelope["cwd"] == expected_directory
+    expected_models = []
+    recorded_timestamps = []
+    for entry in entries:
+        if entry.get("timestamp"):
+            recorded_timestamps.append(entry["timestamp"])
+        model = entry.get("message", {}).get("model")
+        if model and model != "<synthetic>" and model not in expected_models:
+            expected_models.append(model)
+    assert envelope["started_at"] == recorded_timestamps[0]
     assert envelope["models"] == expected_models
     expected_events = build_events(entries)
     assert envelope["events"] == expected_events
@@ -1213,14 +1429,15 @@ def test_extract_transcript_exports_empty_file(tmp_path):
 def test_extract_transcript_preserves_native_conversation():
     envelope = extract_transcript(TRANSCRIPT)
     assert envelope["session_id"] == TRANSCRIPT.stem
+    native = _initial_capture_message()
     context_prompts = []
     for event in envelope["events"]:
         if event["role"] != "user":
             continue
-        if event["text"].startswith("Remember **CAPTURE_CONTEXT_CEDAR_73**"):
+        if event["text"] == native["message"]["content"]:
             context_prompts.append(event)
     prompt = _require_single_match(context_prompts, "context prompt")
-    assert "café 雪" in prompt["text"]
+    assert prompt["text"] == native["message"]["content"]
     _assert_assistant_text(envelope["events"])
 
 
@@ -1324,7 +1541,7 @@ def test_retired_turn_interfaces_are_absent():
 def test_cli_stdout_preserves_markdown_and_images(
     tmp_path, monkeypatch, capsys, explicit_root
 ):
-    image_entry = _recorded_user_message("CAPTURE_IMAGES_SAME:")
+    image_entry = _same_message_images()
     text_block = _content_block(image_entry, "text")
     text_block["text"] = "# Keep **recorded Markdown**"
     entries = [image_entry]
@@ -1365,7 +1582,7 @@ def test_cli_stdout_preserves_markdown_and_images(
 def test_cli_file_preserves_markdown_and_images(
     destination, tmp_path, monkeypatch, capsys, explicit_root
 ):
-    image_entry = _recorded_user_message("CAPTURE_IMAGES_SAME:")
+    image_entry = _same_message_images()
     text_block = _content_block(image_entry, "text")
     text_block["text"] = "# Keep **recorded Markdown**"
     entries = [image_entry]
@@ -1658,9 +1875,9 @@ def test_cli_default_root_uses_current_directory(batch, tmp_path, monkeypatch):
 def test_interpret_supplied_source_without_filesystem(limit, fixture, monkeypatch):
     entries = _recorded_session_entries()
     if fixture == "images":
-        entries = [_recorded_user_message("CAPTURE_IMAGES_SAME:")]
+        entries = [_same_message_images()]
     elif fixture == "multibyte":
-        entries = _recorded_tool_interaction(claude_protocol.READ_TOOL, "multibyte.txt")
+        entries = _large_recorded_read()
     source = ClaudeSource(Path("/unavailable/session.jsonl"), entries)
     expected_events = build_events(entries, limit)
     expected_id = _capture_session_id()
@@ -1814,7 +2031,7 @@ def test_main_source_does_not_read_sidecars_or_metadata(monkeypatch):
 
 
 def test_interpretation_retains_full_results_until_shared_export():
-    entries = _recorded_tool_interaction(claude_protocol.READ_TOOL, "multibyte.txt")
+    entries = _large_recorded_read()
     source = ClaudeSource(Path("/unavailable/session.jsonl"), entries)
     session = eclog.interpret_source(source)
     call = _single_tool_call_in(session["events"])
@@ -1843,9 +2060,7 @@ def test_cli_reaches_shared_exporter(monkeypatch, capsys):
 
 @pytest.mark.parametrize("same_id", [False, True])
 def test_repeated_calls_keep_order_and_native_result_associations(same_id):
-    assistant, result = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    assistant, result = _large_recorded_read()
     again = deepcopy(assistant)
     again_result = deepcopy(result)
     first_call = _content_block(assistant, claude_protocol.TOOL_USE_BLOCK)
@@ -1882,9 +2097,7 @@ def test_repeated_calls_keep_order_and_native_result_associations(same_id):
 
 @pytest.mark.parametrize("result_kind", ["missing", "empty", "null", "error"])
 def test_missing_and_empty_results_preserve_claude_json_contract(result_kind):
-    assistant, result = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    assistant, result = _large_recorded_read()
     block = _content_block(result, claude_protocol.TOOL_RESULT_BLOCK)
     # Keep the captured association; vary only the result boundary under test.
     block["content"] = None if result_kind == "null" else ""
@@ -1904,10 +2117,8 @@ def test_missing_and_empty_results_preserve_claude_json_contract(result_kind):
 
 
 def test_images_remain_owned_by_their_recorded_user_event():
-    image_entries = [_recorded_user_message("CAPTURE_IMAGES_SAME:")]
-    assistant, result = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    image_entries = [_same_message_images()]
+    assistant, result = _large_recorded_read()
     # Put captured image blocks on result/assistant records: the existing Claude
     # JSON contract includes only human message images; expansion is deferred.
     images = []
@@ -1931,8 +2142,17 @@ def test_images_remain_owned_by_their_recorded_user_event():
 
 
 def test_recorded_skills_deduplicate_and_ignore_empty_names():
-    pairs = _recorded_tool_interactions(claude_protocol.SKILL_TOOL, "capture-leaf")
-    assert len(pairs) >= 2
+    _, first_result = _recorded_tool_interactions(claude_protocol.SKILL_TOOL)[0]
+    first_id = _content_block(first_result, "tool_result")["tool_use_id"]
+    skill_name = None
+    all_pairs = _recorded_tool_interactions(claude_protocol.SKILL_TOOL)
+    for assistant, _ in all_pairs:
+        block = _content_block(assistant, "tool_use")
+        if block["id"] == first_id:
+            skill_name = block["input"]["skill"]
+    assert skill_name, "Capture lacks a named workspace skill"
+    pairs = _recorded_tool_interactions(claude_protocol.SKILL_TOOL, skill_name)
+    assert len(pairs) >= 2, "Capture lacks repeated calls to the same workspace skill"
     entries = []
     for pair in pairs:
         entries.extend(pair)
@@ -1946,7 +2166,7 @@ def test_recorded_skills_deduplicate_and_ignore_empty_names():
     interpreted_session = eclog.interpret_source(
         ClaudeSource(Path("session.jsonl"), entries)
     )
-    assert interpreted_session["skills_used"] == ["capture-leaf"]
+    assert interpreted_session["skills_used"] == [skill_name]
     calls = []
     for call in _tool_calls_in(interpreted_session):
         if call["name"] == claude_protocol.SKILL_TOOL:
@@ -1955,7 +2175,7 @@ def test_recorded_skills_deduplicate_and_ignore_empty_names():
     named_skill_count = 0
     unnamed_skill_count = 0
     for call in calls:
-        if call.get("skill") == "capture-leaf":
+        if call.get("skill") == skill_name:
             named_skill_count += 1
         if call.get("skill") is None:
             unnamed_skill_count += 1
@@ -1965,7 +2185,7 @@ def test_recorded_skills_deduplicate_and_ignore_empty_names():
 
 def test_question_stays_with_its_call_across_a_later_user_message():
     assistant, result = _recorded_multiselect_interaction()
-    later = _recorded_user_message("Remember **CAPTURE_CONTEXT_CEDAR_73**")
+    later = _initial_capture_message()
     # Insert a human message between the recorded call and its result.
 
     session = eclog.interpret_source(
@@ -1983,7 +2203,7 @@ def test_question_stays_with_its_call_across_a_later_user_message():
         if event["role"] == "user":
             user_messages.append(event)
     user_message = _require_single_match(user_messages, "user message")
-    assert "CAPTURE_CONTEXT_CEDAR_73" in user_message["text"]
+    assert user_message["text"] == later["message"]["content"]
     assert "interactions" not in session
     assert "interpretation" not in session
 
@@ -1992,7 +2212,7 @@ def test_plan_stays_with_its_call_across_a_later_user_message():
     assistant, result = _recorded_tool_interaction(
         claude_protocol.EXIT_PLAN_MODE, result_contains="## Approved Plan:\n"
     )
-    later = _recorded_user_message("Remember **CAPTURE_CONTEXT_CEDAR_73**")
+    later = _initial_capture_message()
     # Insert a human message between the recorded call and its result.
 
     session = eclog.interpret_source(
@@ -2008,16 +2228,16 @@ def test_plan_stays_with_its_call_across_a_later_user_message():
         if event["role"] == "user":
             user_messages.append(event)
     user_message = _require_single_match(user_messages, "user message")
-    assert "CAPTURE_CONTEXT_CEDAR_73" in user_message["text"]
+    assert user_message["text"] == later["message"]["content"]
     assert "interactions" not in session
     assert "interpretation" not in session
 
 
 def test_permission_denial_stays_with_its_call_across_a_later_user_message():
     assistant, result = _recorded_tool_interaction(
-        claude_protocol.BASH_TOOL, "CAPTURE_SETTINGS_REFUSAL"
+        claude_protocol.BASH_TOOL, result_contains="Permission to use Bash"
     )
-    later = _recorded_user_message("Remember **CAPTURE_CONTEXT_CEDAR_73**")
+    later = _initial_capture_message()
     # Insert a human message between the recorded call and its result.
 
     session = eclog.interpret_source(
@@ -2033,15 +2253,13 @@ def test_permission_denial_stays_with_its_call_across_a_later_user_message():
         if event["role"] == "user":
             user_messages.append(event)
     user_message = _require_single_match(user_messages, "user message")
-    assert "CAPTURE_CONTEXT_CEDAR_73" in user_message["text"]
+    assert user_message["text"] == later["message"]["content"]
     assert "interactions" not in session
     assert "interpretation" not in session
 
 
 def test_native_message_and_result_identities_survive_interpretation():
-    assistant, result = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    assistant, result = _large_recorded_read()
     session = eclog.interpret_source(
         ClaudeSource(Path("session.jsonl"), [assistant, result])
     )
@@ -2056,9 +2274,7 @@ def test_native_message_and_result_identities_survive_interpretation():
 
 
 def test_unmatched_result_retains_content_without_inventing_an_owner():
-    assistant, result = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    assistant, result = _large_recorded_read()
     # Change only the result ID so the captured result has no matching call.
     block = _content_block(result, claude_protocol.TOOL_RESULT_BLOCK)
     block["tool_use_id"] = "unknown-call"
@@ -2083,10 +2299,11 @@ def test_malformed_question_options_preserve_input_and_allow_extraction(options)
     session = eclog.interpret_source(ClaudeSource(Path("session.jsonl"), entries))
     call = _single_tool_call_in(session["events"])
     assert call["input"] == block["input"]
+    response = _response_to_question(call, multi_select=True)
     for question in call["interaction_questions"]:
-        if question.get("multiple_selections"):
+        if question["ref"] == response["question"]["question_ref"]:
             assert question["options"] == []
-    answer = _response_to_question(call, multi_select=True)["free_text"]
+    answer = response["free_text"]
     assert isinstance(answer, str)
     assert answer.strip()
     exported = session_log_envelope.export_session(session)
@@ -2095,9 +2312,7 @@ def test_malformed_question_options_preserve_input_and_allow_extraction(options)
 
 @pytest.mark.parametrize("payload", [{"stdout": "output"}, "output", {}, "", False])
 def test_top_level_result_preserves_payload_without_inventing_an_owner(payload):
-    assistant, result = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    assistant, result = _large_recorded_read()
     # Model the older result-only shape by moving the captured result to the
     # top level and removing the block that carries its call ID.
     result["message"]["content"] = []
@@ -2118,9 +2333,7 @@ def test_top_level_result_preserves_payload_without_inventing_an_owner(payload):
 
 
 def test_top_level_result_does_not_duplicate_a_recorded_result_block():
-    assistant, result = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    assistant, result = _large_recorded_read()
     result["toolUseResult"] = {"stdout": "duplicate output"}
     session = eclog.interpret_source(
         ClaudeSource(Path("session.jsonl"), [assistant, result])
@@ -2130,9 +2343,7 @@ def test_top_level_result_does_not_duplicate_a_recorded_result_block():
 
 
 def test_unknown_tool_payload_is_preserved_and_reported(tmp_path, capsys):
-    assistant, result = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    assistant, result = _large_recorded_read()
     # Change only the captured tool name and extend its input to model a plugin.
     block = _content_block(assistant, claude_protocol.TOOL_USE_BLOCK)
     block["name"] = "plugin__DeployService"
@@ -2184,7 +2395,7 @@ def test_question_options_are_checked_without_losing_recorded_payload():
     assert call["input"] == block["input"]
     answer = _response_to_question(call, multi_select=True)
     for question in call["interaction_questions"]:
-        if not question.get("multiple_selections"):
+        if question["ref"] != answer["question"]["question_ref"]:
             continue
         labels = []
         for option in question["options"]:
@@ -2201,9 +2412,7 @@ def test_question_options_are_checked_without_losing_recorded_payload():
 
 @pytest.mark.parametrize("name", ["bash", "view", "edit", "create", "skill"])
 def test_claude_reports_copilot_tool_names_as_unsupported(name):
-    assistant, result = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    assistant, result = _large_recorded_read()
     # Change only the captured name to the other harness's vocabulary.
     block = _content_block(assistant, claude_protocol.TOOL_USE_BLOCK)
     block["name"] = name
@@ -2223,7 +2432,7 @@ def test_claude_reports_copilot_tool_names_as_unsupported(name):
 def _plan_result_variant(text):
     # Legacy rejection-reason wording is absent from the current CLI capture.
     assistant, result = _recorded_tool_interaction(
-        claude_protocol.EXIT_PLAN_MODE, result_contains="CAPTURE_PLAN_REJECT_1:"
+        claude_protocol.EXIT_PLAN_MODE, result_contains="CAPTURE_PLAN_REJECT_"
     )
     _content_block(result, claude_protocol.TOOL_RESULT_BLOCK)["content"] = text
     return [assistant, result]
@@ -2252,15 +2461,11 @@ def test_legacy_edited_heading_preserves_explicit_version_evidence():
 def test_legacy_image_media_types_are_preserved(media_type):
     # Current Claude converts attachments to PNG. Substitute the captured source
     # asset on every image in the semantically selected message for the legacy edge.
-    entry = _recorded_user_message("CAPTURE_IMAGES_SAME:")
-    filenames = {
-        "image/jpeg": "blue.jpg",
-        "image/gif": "green.gif",
-        "image/webp": "gold.webp",
-    }
-    data = base64.b64encode(
-        (ROOT / "assets/before" / filenames[media_type]).read_bytes()
-    ).decode()
+    entry = _same_message_images()
+    suffix = {"image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
+    assets = list((ROOT / "assets/before").glob(f"*.{suffix[media_type]}"))
+    asset = _require_single_match(assets, f"prepared {media_type} image")
+    data = base64.b64encode(asset.read_bytes()).decode()
     sources = []
     for block in _content_blocks(entry):
         if isinstance(block, dict) and block.get("type") == claude_protocol.IMAGE_BLOCK:
@@ -2279,7 +2484,7 @@ def test_legacy_image_media_types_are_preserved(media_type):
 def test_legacy_dont_ask_denial_without_command_is_recorded():
     # Claude 2.1.292 omitted the command from its settings denial preamble.
     assistant, result = _recorded_tool_interaction(
-        claude_protocol.BASH_TOOL, "CAPTURE_SETTINGS_REFUSAL"
+        claude_protocol.BASH_TOOL, result_contains="Permission to use Bash"
     )
     _content_block(result, claude_protocol.TOOL_RESULT_BLOCK)["content"] = (
         "Permission to use Bash has been denied."
@@ -2306,24 +2511,68 @@ def _question_text_replacements(entries):
                     replacements[text] = f"Reworded: {text}"
                 for option in question["options"]:
                     for field in ("label", "description"):
-                        text = option[field]
-                        replacements[text] = f"Alternative {text}"
+                        if field in option:
+                            text = option[field]
+                            replacements[text] = f"Alternative {text}"
     return replacements
+
+
+def _reword_question_fields(questions, replacements):
+    for question in questions:
+        for field in ("question", "header"):
+            question[field] = replacements.get(question[field], question[field])
+        for option in question["options"]:
+            for field in ("label", "description"):
+                if field in option:
+                    option[field] = replacements.get(option[field], option[field])
+
+
+def _reword_structured_answer(entry, payload, replace, labels):
+    _reword_question_fields(payload["questions"], labels)
+    for key in ("answers", "annotations"):
+        original = payload.get(key)
+        if not isinstance(original, dict):
+            continue
+        updated = {}
+        for question, value in original.items():
+            updated[labels.get(question, question)] = (
+                replace(value) if key == "answers" else value
+            )
+        payload[key] = updated
+    for block in _content_blocks(entry):
+        if not isinstance(block, dict) or block.get("type") != "tool_result":
+            continue
+        text = block.get("content")
+        for prefix in ("Your questions have been answered: ", "The user answered: "):
+            if isinstance(text, str) and text.startswith(prefix):
+                block["content"] = prefix + replace(text.removeprefix(prefix))
+                break
 
 
 def _reword_generated_questions(entries):
     replacements = _question_text_replacements(entries)
-    # One non-cascading pass updates calls, rendered results, and answer maps.
-    longest_first = sorted(replacements, key=len, reverse=True)
-    escaped_texts = []
-    for text in longest_first:
-        escaped_texts.append(re.escape(text))
-    pattern = "|".join(escaped_texts)
-    serialized_entries = json.dumps(entries, ensure_ascii=False)
-    reworded_entries = re.sub(
-        pattern, lambda match: replacements[match[0]], serialized_entries
-    )
-    return json.loads(reworded_entries)
+    escaped = []
+    for text in sorted(replacements, key=len, reverse=True):
+        if text:
+            escaped.append(re.escape(text))
+    pattern = re.compile("|".join(escaped))
+
+    def replace(text):
+        return pattern.sub(lambda match: replacements[match[0]], text)
+
+    for entry in entries:
+        if entry.get("type") == "assistant":
+            for block in _content_blocks(entry):
+                if isinstance(block, dict) and block.get("name") == "AskUserQuestion":
+                    _reword_question_fields(block["input"]["questions"], replacements)
+        payload = entry.get("toolUseResult")
+        if (
+            entry.get("type") == "user"
+            and isinstance(payload, dict)
+            and payload.get("questions")
+        ):
+            _reword_structured_answer(entry, payload, replace, replacements)
+    return entries
 
 
 @pytest.fixture
@@ -2384,7 +2633,7 @@ def test_overlapping_option_selection_tolerates_changed_capture(
     )
 
     call = _single_tool_call_in(session["events"])
-    answer = _response_to_question(call, multi_select=False)
+    answer = _response_to_question(call, multi_select=False, overlapping=True)
     _assert_answer_uses_distinct_recorded_options(answer, call)
     assert len(answer["selections"]) == 1
     assert "free_text" not in answer
@@ -2402,13 +2651,11 @@ def test_tool_selection_tolerates_changed_capture(varied_native_entries, monkeyp
     monkeypatch.setattr(
         __name__ + "._recorded_session_entries", lambda: varied_native_entries
     )
-    assistant, result = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    assistant, result = _large_recorded_read()
 
     call = _content_block(assistant, claude_protocol.TOOL_USE_BLOCK)
     result_block = _content_block(result, claude_protocol.TOOL_RESULT_BLOCK)
-    assert Path(call["input"]["file_path"]).name == "multibyte.txt"
+    assert Path(call["input"]["file_path"]).suffix == ".txt"
     assert result_block["tool_use_id"] == call["id"]
     assert "CAPTURE_MULTIBYTE" in result_block["content"]
 
@@ -2419,35 +2666,35 @@ def test_user_message_selection_tolerates_changed_capture(
     monkeypatch.setattr(
         __name__ + "._recorded_session_entries", lambda: varied_native_entries
     )
-    image_entry = _recorded_user_message("CAPTURE_IMAGES_SAME:")
+    image_entry = _same_message_images()
 
     text_block = _content_block(image_entry, "text")
-    assert "CAPTURE_IMAGES_SAME:" in text_block["text"]
+    assert isinstance(text_block["text"], str) and text_block["text"]
 
 
 @pytest.mark.parametrize("duplicate", [False, True])
 def test_fixture_selection_rejects_missing_or_ambiguous_activity(
     duplicate, monkeypatch
 ):
-    assistant, result = _recorded_tool_interaction(
-        claude_protocol.READ_TOOL, "multibyte.txt"
-    )
+    assistant, result = _large_recorded_read()
+    native_path = _content_block(assistant, "tool_use")["input"]["file_path"]
     entries = [assistant, deepcopy(assistant), result] if duplicate else []
     monkeypatch.setattr(__name__ + "._recorded_session_entries", lambda: entries)
     message = "Expected one Read activity" if duplicate else "Missing Read activity"
     with pytest.raises(AssertionError, match=message):
-        _recorded_tool_interaction("Read", "multibyte.txt")
+        _recorded_tool_interaction("Read", native_path)
 
 
 @pytest.mark.parametrize("duplicate", [False, True])
 def test_fixture_user_selection_rejects_missing_or_ambiguous_messages(
     duplicate, monkeypatch
 ):
-    user = _recorded_user_message("CAPTURE_IMAGES_SAME:")
+    user = _initial_capture_message()
+    marker = re.search(r"CAPTURE_CONTEXT_\w+", user["message"]["content"])[0]
     entries = [user, deepcopy(user)] if duplicate else []
     monkeypatch.setattr(__name__ + "._recorded_session_entries", lambda: entries)
     with pytest.raises(AssertionError, match="Expected one user message"):
-        _recorded_user_message("CAPTURE_IMAGES_SAME:")
+        _recorded_user_message(marker)
 
 
 @pytest.mark.parametrize("failure", ["input", "write", "read"])

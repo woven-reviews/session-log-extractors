@@ -22,13 +22,20 @@ def test_native_human_markup_survives_interpretation():
     source = native_source()
     native = None
     for record in source.state_records:
-        if record["type"] == copilot_protocol.USER_MESSAGE:
+        if (
+            record["type"] == copilot_protocol.USER_MESSAGE
+            and "CAPTURE_LITERAL_MARKUP" in record["data"]["content"]
+        ):
             native = record
             break
 
     assert native is not None, "Required human markup evidence is missing"
     session = copilot.interpret_source(source)
-    message = session["events"][0]
+    matches = []
+    for message in session["events"]:
+        if message["id"] == native["id"]:
+            matches.append(message)
+    (message,) = matches
     expected = native["data"]["content"]
     actual_candidate_text = []
     for span in message["authorship"]:
@@ -57,7 +64,11 @@ def test_native_plan_decisions_follow_boolean_approval_and_feedback():
         (decision,) = call["plan_decisions"]
         expected = "approved" if response["approved"] else "rejected"
         assert decision["outcome"] == expected
-        assert call["plan_versions"][-1]["text"] == response["planContent"]
+        versions = {}
+        for version in call["plan_versions"]:
+            versions[version["ref"]] = version
+        approved_version = versions[decision["version"]["version_ref"]]
+        assert approved_version["text"] == response["planContent"]
         assert decision.get("candidate_feedback", "") == response.get("feedback", "")
         decisions.append(expected)
     assert set(decisions) == {"approved", "rejected"}
@@ -106,8 +117,8 @@ def test_native_user_shell_retains_command_and_complete_result():
     assert len(shell_messages) == 1
     (message,) = shell_messages
     assert message["shell_result"]["tool_call_id"] == data["toolCallId"]
-    assert "CAPTURE_USER_STDOUT_1" in message["shell_result"]["content"]["content"]
-    assert "CAPTURE_USER_STDERR_1" in message["shell_result"]["content"]["content"]
+    assert "CAPTURE_USER_STDOUT_" in message["shell_result"]["content"]["content"]
+    assert "CAPTURE_USER_STDERR_" in message["shell_result"]["content"]["content"]
     assert message["authorship"]
     for span in message["authorship"]:
         assert span["source"] == "candidate"
@@ -246,46 +257,96 @@ def test_native_budget_splits_an_actual_multibyte_character():
     assert outputs[0]["result_truncated"] is True
 
 
+def _ordered_attachment_groups(record, attachments):
+    # Some redraws repeat one attachment in the native array. The explicit
+    # image references in the recorded message establish their display order.
+    text = record["data"].get("transformedContent", record["data"].get("content", ""))
+    referenced = []
+    unreferenced = []
+    for attachment, asset in attachments:
+        filename = attachment["displayName"].removeprefix("@")
+        position = text.find(f"[image: {filename}]")
+        if position >= 0:
+            referenced.append((position, attachment, asset))
+        else:
+            unreferenced.append((attachment, asset))
+    ordered = []
+    for _, attachment, asset in sorted(referenced, key=lambda item: item[0]):
+        ordered.append((attachment, asset))
+    return ordered + unreferenced
+
+
+def _native_attached_images(source):
+    assets = {}
+    for record in source.state_records:
+        if record["type"] == copilot_protocol.BINARY_ASSET:
+            assets[record["data"]["assetId"]] = record["data"]
+    groups = {}
+    for record in source.state_records:
+        if record["type"] != copilot_protocol.USER_MESSAGE:
+            continue
+        seen_attachments = set()
+        for attachment in record["data"].get("attachments", []):
+            identity = (attachment.get("assetId"), attachment.get("path"))
+            asset = assets.get(attachment.get("assetId"))
+            if (
+                asset
+                and asset["mimeType"].startswith("image/")
+                and identity not in seen_attachments
+            ):
+                groups.setdefault(record["id"], []).append((attachment, asset))
+                seen_attachments.add(identity)
+        if record["id"] in groups:
+            groups[record["id"]] = _ordered_attachment_groups(
+                record, groups[record["id"]]
+            )
+    return groups
+
+
 def test_native_attachment_bytes_types_order_and_message_ownership():
     source = native_source()
+    groups = _native_attached_images(source)
     session = copilot.interpret_source(source)
     messages = {}
     for message in session["events"]:
         if "id" in message:
             messages[message["id"]] = message
-    assets = {}
-    for record in source.state_records:
-        if record["type"] == copilot_protocol.BINARY_ASSET:
-            assets[record["data"]["assetId"]] = record["data"]
-    seen = []
-    for record in source.state_records:
-        attachments = record["data"].get("attachments", [])
-        if record["type"] != copilot_protocol.USER_MESSAGE or not attachments:
-            continue
-        images = messages[record["id"]]["images"]
-        assert len(images) == len(attachments)
-        for attachment, image in zip(attachments, images, strict=True):
-            asset = assets[attachment["assetId"]]
+    seen = set()
+    counts = []
+    for record_id, expected in groups.items():
+        counts.append(len(expected))
+        images = messages[record_id]["images"]
+        assert len(images) == len(expected)
+        for (attachment, asset), image in zip(expected, images, strict=True):
             assert image["data"] == asset["data"]
             assert image["media_type"] == asset["mimeType"]
             expected_bytes = (
                 ASSETS / attachment["displayName"].removeprefix("@")
             ).read_bytes()
             assert base64.b64decode(image["data"]) == expected_bytes
-            seen.append(image["media_type"])
-    assert seen == ["image/png", "image/png", "image/jpeg", "image/gif", "image/webp"]
+            seen.add(image["media_type"])
+    assert len(counts) >= 2, "Capture lacks a later human image attachment"
+    assert 2 in counts, "Capture lacks the same-message image pair"
+    assert {"image/png", "image/jpeg", "image/gif", "image/webp"} <= seen
 
 
 def test_native_permission_refusals_keep_human_and_configured_sources():
     session = copilot.interpret_source(native_source())
-    refusals = []
+    refusals = {}
     for call in recorded_calls(session).values():
-        refusals.extend(call.get("permission_refusals", []))
-    assert len(refusals) == 2
-    assert refusals[0]["source"] == "candidate"
-    assert refusals[0]["candidate_feedback"].startswith("CAPTURE_PERMISSION_DENY_1")
-    assert refusals[1]["source"] == "settings"
-    assert "shell(touch)" in refusals[1]["explanation"]
+        for refusal in call.get("permission_refusals", []):
+            refusals.setdefault(refusal["source"], []).append(refusal)
+    assert "candidate" in refusals, "Capture lacks a human permission denial"
+    feedback = []
+    for refusal in refusals["candidate"]:
+        if "CAPTURE_PERMISSION_DENY_" in refusal.get("candidate_feedback", ""):
+            feedback.append(refusal["candidate_feedback"])
+    assert feedback, "Capture lacks recorded human denial feedback"
+    assert "settings" in refusals, "Capture lacks a separate configured refusal"
+    explanations = []
+    for refusal in refusals["settings"]:
+        explanations.append(refusal.get("explanation", ""))
+    assert "shell(touch)" in " ".join(explanations)
 
 
 def test_native_cli_stdout_and_file_agree(tmp_path, monkeypatch, capsys):
@@ -324,18 +385,22 @@ def test_native_skill_calls_and_slash_arguments_remain_distinct():
     assert session["skills_used"].count("capture-greeting") == 1
     assert len(commands) == 1
     (command,) = commands
-    assert command["command_args"] == 'CAPTURE_ARGS "two words", café 雪'
-    assert (
-        command["submitted"]["text"]
-        == '/capture-command CAPTURE_ARGS "two words", café 雪'
-    )
+    expected = None
+    for record in source.state_records:
+        if record.get("id") == command["id"]:
+            expected = record["data"]["content"]
+    assert expected is not None, "Capture lacks the recorded slash command"
+    name, _, arguments = expected.partition(" ")
+    assert name == command["command"]
+    assert arguments and command["command_args"] == arguments
+    assert command["submitted"]["text"] == expected
 
 
 def test_native_plan_editor_assets_agree_with_approved_plan():
     before = (ASSETS / "plan-before-editor.md").read_text()
     after = (ASSETS / "plan-after-editor.md").read_text()
-    assert "CAPTURE_PLAN_EDIT_1" not in before
-    assert "CAPTURE_PLAN_EDIT_1" in after
+    assert "CAPTURE_PLAN_EDIT_" not in before
+    assert "CAPTURE_PLAN_EDIT_" in after
     session = copilot.interpret_source(native_source())
     edited_approvals = []
     for call in recorded_calls(session).values():
@@ -346,7 +411,7 @@ def test_native_plan_editor_assets_agree_with_approved_plan():
             for version in call["plan_versions"]:
                 if (
                     version["ref"] == version_ref
-                    and "CAPTURE_PLAN_EDIT_1" in version["text"]
+                    and "CAPTURE_PLAN_EDIT_" in version["text"]
                 ):
                     edited_approvals.append(version)
     assert len(edited_approvals) == 1

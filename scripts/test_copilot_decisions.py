@@ -59,7 +59,7 @@ def test_native_decision_facts_survive_export_without_mutation(limit):
     assert session == original
     _assert_conversation_preserved(session, envelope, limit)
     _assert_native_plan_content(session, responses, envelope, limit)
-    _assert_native_refusals(session, envelope)
+    _assert_native_refusals(source, session, envelope)
 
 
 def _assert_native_plan_content(session, responses, envelope, limit):
@@ -99,39 +99,60 @@ def test_native_plan_proposals_use_full_session_id_and_preserve_call_ownership()
     session = interpret_source(source)
     assert session is not None
     assert session["session_id"] == SESSION_ID
-    proposals = []
-    for version in session["plan_versions"]:
-        if version["kind"] == "proposed":
-            proposals.append(version)
-    assert len(proposals) == 2, "Capture must contain both native plan proposals"
-
+    created = {}
+    completions = set()
+    for record in source.state_records:
+        data = record["data"]
+        if (
+            record["type"] == "tool.execution_start"
+            and data.get("toolName") == "create"
+        ):
+            request = data["arguments"]
+            if request.get("path", "").endswith(f"/session-state/{SESSION_ID}/plan.md"):
+                created[data["toolCallId"]] = request
+        if record["type"] == "tool.execution_complete" and data.get("success") is True:
+            completions.add(data["toolCallId"])
+    successful_plans = created.keys() & completions
+    assert successful_plans, "Capture lacks a successful native plan creation"
+    confirmed_plans = set()
     envelope = export_session(session, 0)
 
-    for version in proposals:
+    for version in session["plan_versions"]:
+        if version["kind"] != "proposed":
+            continue
         activity = version["activity"]
         assert activity is not None
-        call = envelope["events"][activity["message_i"]]["tool_calls"][
-            activity["tool_call_index"]
-        ]
-        assert call["name"] == "create"
-        assert call["input"]["path"].endswith(f"/session-state/{SESSION_ID}/plan.md")
-        assert version["text"] == call["input"]["file_text"]
-        assert version["text"]
+        message_i = activity["message_i"]
+        call_index = activity["tool_call_index"]
+        native_id = session["events"][message_i]["tool_calls"][call_index]["id"]
+        # Every proposal must belong to a recorded create of the session plan file.
+        assert native_id in created, f"Proposal {native_id} has no native plan create"
+        confirmed_plans.add(native_id)
+        call = envelope["events"][message_i]["tool_calls"][call_index]
+        assert call["input"] == created[native_id]
+        assert version["text"] == created[native_id]["file_text"]
         assert call["plan_versions"] == [version]
+    assert successful_plans <= confirmed_plans
 
 
-def _assert_native_refusals(session, envelope):
+def _assert_native_refusals(source, session, envelope):
+    names = {}
+    for record in source.state_records:
+        if record["type"] == "assistant.message":
+            for request in record["data"].get("toolRequests", []):
+                names[request["toolCallId"]] = request["name"]
     refusals = session["permission_refusals"]
-    assert len(refusals) == 2
+    assert refusals, "Capture lacks native permission refusals"
     by_source = {}
     for refusal in refusals:
         by_source[refusal["source"]] = refusal
         assert refusal["activity"] is not None
-        assert refusal["action"]["tool_name"] == "bash"
         activity = refusal["activity"]
-        call = envelope["events"][activity["message_i"]]["tool_calls"][
-            activity["tool_call_index"]
-        ]
+        message_i = activity["message_i"]
+        call_i = activity["tool_call_index"]
+        native_call = session["events"][message_i]["tool_calls"][call_i]
+        assert refusal["action"]["tool_name"] == names[native_call["id"]]
+        call = envelope["events"][message_i]["tool_calls"][call_i]
         assert refusal in call["permission_refusals"]
     assert set(by_source) == {"candidate", "settings"}
     assert by_source["candidate"]["candidate_feedback"]
@@ -140,6 +161,8 @@ def _assert_native_refusals(session, envelope):
         != by_source["candidate"]["candidate_feedback"]
     )
     assert by_source["settings"]["explanation"]
+    # The capture's configured rule denies a shell command.
+    assert by_source["settings"]["action"]["tool_name"] == "bash"
     assert "candidate_feedback" not in by_source["settings"]
     for field in (
         "permission_refusals",

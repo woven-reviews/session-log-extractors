@@ -382,6 +382,13 @@ and byte limits. Do not build a second extractor to derive an oracle through
 the same production logic. See [AGENTS.md](../../AGENTS.md) for the authoritative
 test policy and all five required 95% coverage gates.
 
+Run the full-capture authorship and unsupported-tool checks before accepting a
+regenerated capture. For unattributed text, inspect the named native record and
+determine whether it represents a regression or a new native variant that needs
+support or a documented exception. Review each new unsupported tool for schema
+support or record it as a known gap. Known unsupported tools may be absent in a
+replacement capture.
+
 Consumer presentation and historical Markdown-upload handling belong to the
 consuming application. This guide does not establish a general planning lifecycle,
 child graph, or new display model as an extractor requirement.

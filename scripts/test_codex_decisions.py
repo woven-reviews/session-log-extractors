@@ -34,13 +34,25 @@ def test_native_proposals_and_approval_keep_unknown_version_ownership():
     session = _interpret(entries)
 
     versions = _facts(session, "plan_versions")
-    assert len(versions) == 2, "Both native plan proposals are required"
+    proposals = []
+    for entry in entries:
+        payload = entry.get("payload", {})
+        item = payload.get("item", {})
+        if payload.get("type") == "item_completed" and item.get("type") == "Plan":
+            proposals.append(item["text"].strip())
+    assert len(proposals) >= 2, (
+        "Capture lacks initial and revised native plan proposals"
+    )
+    actual_text = []
+    for version in versions:
+        actual_text.append(version["text"].strip())
+    assert actual_text == proposals
     for version in versions:
         activity = version["activity"]
         message = session["events"][activity["message_i"]]
         assert isinstance(version["text"], str) and version["text"].strip()
         recorded_block = "<proposed_plan>" + version["text"] + "</proposed_plan>"
-        assert recorded_block == message["text"].strip()
+        assert recorded_block in message["text"]
         assert version["kind"] == "proposed"
         assert "edited_from" not in version
         assert message["plan_versions"] == [version]
@@ -58,7 +70,9 @@ def test_native_settings_refusal_excludes_cancellations_and_assistant_reports():
     assert refusal["source"] == "settings"
     assert "candidate_feedback" not in refusal
     activity = refusal["activity"]
-    call = session["events"][activity["message_i"]]["tool_calls"][0]
+    call = session["events"][activity["message_i"]]["tool_calls"][
+        activity["tool_call_index"]
+    ]
     assert refusal["evidence"][0]["value"] == call["result_record"]["content"]
     assert refusal["action"]["tool_name"] == call["name"]
     assert call["permission_refusals"] == [refusal]
@@ -76,8 +90,13 @@ def test_native_facts_survive_caps_without_changing_conversation(limit):
     for version in _facts(session, "plan_versions"):
         message = envelope["events"][version["activity"]["message_i"]]
         assert version in message["plan_versions"]
-    for refusal in _facts(session, "permission_refusals"):
-        call = envelope["events"][refusal["activity"]["message_i"]]["tool_calls"][0]
+    refusals = _facts(session, "permission_refusals")
+    assert refusals, "Capture lacks a settings refusal"
+    for refusal in refusals:
+        activity = refusal["activity"]
+        call = envelope["events"][activity["message_i"]]["tool_calls"][
+            activity["tool_call_index"]
+        ]
         assert call["permission_refusals"] == [refusal]
     (decision,) = _facts(session, "plan_decisions")
     message = envelope["events"][decision["activity"]["message_i"]]

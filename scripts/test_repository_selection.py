@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from codex_fixture import CHILD_TRANSCRIPT as CODEX_CHILD
+from copilot_fixture import native_records as copilot_native_records
 from repository_fixture import (
     _git,
     make_checkouts,
@@ -49,6 +50,13 @@ def _output_names(directory):
     return sorted(names)
 
 
+def _copilot_capture_date():
+    for record in copilot_native_records():
+        if record["type"] == "session.start":
+            return record["data"]["startTime"].partition("T")[0]
+    pytest.fail("Capture lacks a native Copilot session start")
+
+
 @pytest.mark.parametrize("location", ["root", "child", "linked", "linked-child"])
 @pytest.mark.parametrize("batch_flags", [[], ["--all"]])
 def test_repository_batch_and_newest_share_worktree_boundary(
@@ -83,7 +91,7 @@ def test_repository_batch_and_newest_share_worktree_boundary(
     for index in range(4):
         ident = f"id{index}-session"
         if harness == "copilot":
-            ident = f"2026-10-30_id{index}-sess"
+            ident = f"{_copilot_capture_date()}_id{index}-sess"
         expected.append(f"{harness}_session_log_raw_{ident}.json")
     assert _output_names(output) == expected
     latest = _cli(harness, home, invocation, "--output", "-")

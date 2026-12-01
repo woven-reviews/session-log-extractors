@@ -117,6 +117,12 @@ Give literal human-authored markup and user-shell stdout/stderr separate coverag
 
 ## Review and promotion
 
+Before accepting a replacement, run the full-capture authorship and
+unsupported-tool tests. Inspect the native records named by failures. Resolve
+regressions, and review new variants for support or a documented exception.
+For new unsupported tools, add schema support or record the tool as a known
+gap. Keep new unsupported payloads available in their complete recorded form.
+
 Choose the successful complete main session, retain provenance to its untracked evidence bundle, and propose copying its sanitized native records and required sidecars/assets to the single harness/version fixture directory. Add concise provenance to the harness fixture README: source run, CLI versions and any version changes, main transcript and required sidecars/assets, sanitization method/revision, and material capture limitations. Keep detailed file hashes, native-ID coverage maps, failures/retries, and audit inventories in the untracked evidence bundle.
 
 Do not commit capture `coverage.json` or audit `manifest.json` files; versioned fixture paths for these files are ignored. Preserve manifests only while tests still consume them. After an authorized migration, remove obsolete captures, manifests, assets, generator code, and fake-CLI support tests; keep only documented, test-consumed legacy or malformed boundary inputs. Before promotion, check the staged file list for audit artifacts and ensure README links point to committed inputs rather than untracked reports.

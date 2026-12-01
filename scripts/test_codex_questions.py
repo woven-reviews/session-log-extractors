@@ -71,6 +71,25 @@ def test_native_question_text_and_options_match_recorded_fields():
             assert choice["description"] == option["description"]
 
 
+def _recorded_whole_label_selections(question, response, recorded_answers, call):
+    actual_options = {}
+    for option in question["options"]:
+        actual_options[option["ref"]] = option["label"]
+    raw_options = set()
+    for record in call["input"]["questions"]:
+        if record["id"] == question["native_id"]:
+            for option in record["options"]:
+                raw_options.add(option["label"])
+    labels = []
+    for selection in response["selections"]:
+        label = selection["label"]
+        assert actual_options[selection["option_ref"]] == label
+        assert label in raw_options
+        assert label in recorded_answers
+        labels.append(label)
+    return labels, raw_options
+
+
 def test_native_answers_and_cancellation_remain_distinct():
     session = _interpret(load_entries(TRANSCRIPT))
     responses = session["question_responses"]
@@ -81,6 +100,7 @@ def test_native_answers_and_cancellation_remain_distinct():
     cancelled = []
     notes = []
     custom = []
+    overlapping_answer = False
     for response in responses:
         if response["outcome"] == "cancelled":
             cancelled.append(response)
@@ -92,13 +112,20 @@ def test_native_answers_and_cancellation_remain_distinct():
         answered.append(response)
         question = by_ref[response["question"]["question_ref"]]
         message = session["events"][response["activity"]["message_i"]]
-        call = message["tool_calls"][0]
+        call = message["tool_calls"][response["activity"]["tool_call_index"]]
         recorded = json.loads(call["result_record"]["content"])["answers"]
         values = recorded[question["native_id"]]["answers"]
-        labels = []
-        for selection in response["selections"]:
-            labels.append(selection["label"])
-            assert selection["label"] in values
+        labels, raw_options = _recorded_whole_label_selections(
+            question, response, values, call
+        )
+        if labels:
+            selected_label = labels[0].removesuffix(" (Recommended)")
+            for other in raw_options:
+                other_label = other.removesuffix(" (Recommended)")
+                overlapping_answer |= (
+                    other_label != selected_label
+                    and selected_label.startswith(other_label)
+                )
         if "free_text" in response:
             notes.append(response)
             assert "user_note: " + response["free_text"] in values
@@ -108,8 +135,11 @@ def test_native_answers_and_cancellation_remain_distinct():
         else:
             assert len(labels) == 1
         assert "candidate_feedback" not in response
-    assert len(answered) == 3 and len(cancelled) == 1
-    assert len(notes) == 2 and len(custom) == 1
+    assert answered, "Capture lacks answered questions"
+    assert cancelled, "Capture lacks a cancelled question"
+    assert notes, "Capture lacks a recorded note"
+    assert custom, "Capture lacks a custom answer"
+    assert overlapping_answer, "Capture lacks selection of the longer overlapping label"
 
 
 def test_interpretation_attaches_canonical_questions_and_responses_before_export():

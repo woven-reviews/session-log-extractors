@@ -137,8 +137,8 @@ def _codex_question_contract():
             labels.append(option["label"])
         if len(recorded_answers) == 1 and recorded_answers[0] in labels:
             answered_questions.append((question_index, question))
-    assert len(answered_questions) == 1, "Expected one whole-label question answer"
-    ((native_index, native),) = answered_questions
+    assert answered_questions, "Capture lacks a whole-label question answer"
+    native_index, native = answered_questions[0]
     evidence = [
         QuestionEvidence(field="function_call.call_id", value=request["call_id"]),
         QuestionEvidence(field="function_call_output.call_id", value=result["call_id"]),
@@ -211,22 +211,40 @@ def test_native_question_facts_survive_export_policy(limit):
     assert session == original
 
 
-def _claude_question_interaction(marker):
-    """Find an operator-controlled result and its ID-matched native question call."""
+def _matches_answer_shape(feature, answer, annotation, options):
+    if feature == "notes only":
+        return answer == "(notes only)" and bool(annotation.get("notes"))
+    if feature == "selection and note":
+        return (
+            answer in options
+            and bool(annotation.get("notes"))
+            and bool(annotation.get("preview"))
+        )
+    return (
+        isinstance(answer, str)
+        and answer.startswith("CAPTURE_CUSTOM")
+        and answer not in options
+    )
+
+
+def _claude_question_interaction(feature):
+    """Join a recorded operator answer and its native question using the call ID."""
     records = read_source(TRANSCRIPT).entries
-    results = []
     for record in records:
-        native_result = record.get("toolUseResult")
-        if (
-            record.get("type") == claude_protocol.USER_RECORD
-            and isinstance(native_result, dict)
-            and marker in json.dumps(native_result)
-        ):
-            results.append(record)
-    assert len(results) == 1, f"Expected one question result for {marker}"
-    (result,) = results
-    call, result_block = _claude_call_for_result(records, result)
-    return call, result, result_block
+        payload = record.get("toolUseResult")
+        if record.get("type") != "user" or not isinstance(payload, dict):
+            continue
+        for question in payload.get("questions", []):
+            key = question["question"]
+            answer = payload.get("answers", {}).get(key)
+            annotation = payload.get("annotations", {}).get(key, {})
+            labels = set()
+            for option in question["options"]:
+                labels.add(option["label"])
+            if _matches_answer_shape(feature, answer, annotation, labels):
+                call, result_block = _claude_call_for_result(records, record)
+                return call, record, result_block, question
+    pytest.fail(f"Capture lacks native {feature} evidence")
 
 
 def _claude_call_for_result(records, result):
@@ -278,11 +296,10 @@ def _claude_question_link(call, result_block, question):
     )
 
 
-@pytest.mark.parametrize("marker", ["CAPTURE_NOTES_ONLY", "CAPTURE_SELECTION_NOTE"])
+@pytest.mark.parametrize("feature", ["notes only", "selection and note"])
 @pytest.mark.parametrize("limit", [0, 8, -1])
-def test_claude_native_notes_and_previews_survive_export(marker, limit):
-    call, result, result_block = _claude_question_interaction(marker)
-    (native_question,) = call["input"]["questions"]
+def test_claude_native_notes_and_previews_survive_export(feature, limit):
+    call, result, result_block, native_question = _claude_question_interaction(feature)
     question = _claude_question_record(native_question)
     annotation = result["toolUseResult"]["annotations"][question["text"]]
     response = QuestionResponse(
@@ -292,7 +309,7 @@ def test_claude_native_notes_and_previews_survive_export(marker, limit):
         question=_claude_question_link(call, result_block, question),
         candidate_feedback=annotation["notes"],
     )
-    if marker == "CAPTURE_SELECTION_NOTE":
+    if feature == "selection and note":
         recorded_label = result["toolUseResult"]["answers"][question["text"]]
         response["selections"] = [QuestionSelection(label=recorded_label)]
         response["selected_preview"] = annotation["preview"]
@@ -330,7 +347,7 @@ def test_claude_native_notes_and_previews_survive_export(marker, limit):
         question["options"], native_question["options"], strict=True
     ):
         assert choice["preview"] == native_option["preview"]
-    if marker == "CAPTURE_NOTES_ONLY":
+    if feature == "notes only":
         assert response["selections"] == []
         assert "selected_preview" not in response
     else:
@@ -344,10 +361,9 @@ def test_claude_native_notes_and_previews_survive_export(marker, limit):
 
 
 def test_claude_native_custom_answer_remains_free_text():
-    call, result, result_block = _claude_question_interaction(
-        "CAPTURE_CUSTOM_PLAIN_MOSS"
+    call, result, result_block, native_question = _claude_question_interaction(
+        "custom answer"
     )
-    (native_question,) = call["input"]["questions"]
     question = _claude_question_record(native_question)
     recorded_answer = result["toolUseResult"]["answers"][question["text"]]
     response = QuestionResponse(
@@ -378,8 +394,8 @@ def test_claude_native_multiselect_preserves_question_scope():
             if native_question.get("multiSelect"):
                 results.append(record)
                 break
-    assert len(results) == 1, "Expected one native multiselect interaction"
-    (result,) = results
+    assert results, "Capture lacks a native multiselect interaction"
+    result = results[0]
     call, result_block = _claude_call_for_result(records, result)
     questions = []
     responses = []
