@@ -22,6 +22,8 @@ _EMAIL_RULE = "email"
 _API_KEY_RULE = "api_key"
 _ORGANIZATION_RULE = "organization_id"
 _ORGANIZATION_PLACEHOLDER = "[REDACTED_ORGANIZATION_ID]"
+_CLAUDE_TOOL_USE_RESULT = "toolUseResult"
+_CLAUDE_IMAGE_RESULT_TYPE = "image"
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,24 @@ def _is_inline_image(value: dict[str, JsonValue]) -> bool:
         and media_type.startswith("image/")
         and isinstance(value.get("data"), str)
     )
+
+
+def _claude_image_result_file(
+    result: dict[str, JsonValue],
+) -> dict[str, JsonValue] | None:
+    if result.get("type") != _CLAUDE_IMAGE_RESULT_TYPE:
+        return None
+    file = result.get("file")
+    if not isinstance(file, dict):
+        return None
+    media_type = file.get("type")
+    if (
+        isinstance(media_type, str)
+        and media_type.startswith("image/")
+        and isinstance(file.get("base64"), str)
+    ):
+        return file
+    return None
 
 
 def _replacement_rules(rules: SanitizationRules) -> list[_Rule]:
@@ -133,12 +153,28 @@ class _CaptureSanitizer:
             and item.startswith("data:image/")
         ):
             return item
+        if key == _CLAUDE_TOOL_USE_RESULT and isinstance(item, dict):
+            file = _claude_image_result_file(item)
+            if file is not None:
+                return self._claude_image_result(item, file)
         if record.get("type") == "credential_org" and key == "organizationUuid":
             self.counts.setdefault(_ORGANIZATION_RULE, 0)
             if item != _ORGANIZATION_PLACEHOLDER:
                 self.counts[_ORGANIZATION_RULE] += 1
             return _ORGANIZATION_PLACEHOLDER
         return self.value(item)
+
+    def _claude_image_result(
+        self, result: dict[str, JsonValue], file: dict[str, JsonValue]
+    ) -> dict[str, JsonValue]:
+        sanitized_file = {
+            key: value if key == "base64" else self._field_value(file, key)
+            for key, value in file.items()
+        }
+        return {
+            key: sanitized_file if key == "file" else self._field_value(result, key)
+            for key in result
+        }
 
     def redactions(self) -> tuple[RedactionCount, ...]:
         return tuple(

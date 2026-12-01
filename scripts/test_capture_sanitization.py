@@ -134,6 +134,65 @@ def test_image_data_is_not_redacted_even_when_a_literal_matches_base64():
         assert item.matches == 0
 
 
+def test_claude_read_preserves_native_image_bytes_and_redacts_other_fields():
+    for line in TRANSCRIPT.read_text().splitlines():
+        entry = json.loads(line)
+        native_result = entry.get("toolUseResult")
+        if isinstance(native_result, dict) and native_result.get("type") == "image":
+            break
+    else:
+        pytest.fail("Capture lacks a native Claude image Read result")
+    file = native_result["file"]
+    image_data = file["base64"]
+    # Reuse the exact image bytes in ordinary text and in a lookalike payload.
+    file["description"] = image_data
+    entry["unrelated"] = {
+        "type": "image",
+        "file": {"type": file["type"], "base64": image_data},
+    }
+    rule = LiteralReplacement("image_collision", image_data, "[REDACTED]")
+
+    sanitized = sanitize_capture(
+        json.dumps(entry),
+        SanitizationRules(literal_replacements=(rule,)),
+        format="jsonl",
+    )
+    actual = json.loads(sanitized.text)
+    actual_file = actual["toolUseResult"]["file"]
+    counts = {}
+    for count in sanitized.redactions:
+        counts[count.rule] = count.matches
+
+    assert actual_file["base64"] == image_data
+    assert actual_file["description"] == "[REDACTED]"
+    assert actual["unrelated"]["file"]["base64"] == "[REDACTED]"
+    assert counts["image_collision"] == 2
+
+
+@pytest.mark.parametrize(
+    ("file", "expected"),
+    [
+        ("literal collision", "[REDACTED]"),
+        (
+            {"type": "text/plain", "base64": "literal collision"},
+            {"type": "text/plain", "base64": "[REDACTED]"},
+        ),
+    ],
+)
+def test_claude_read_redacts_non_image_file_values(file, expected):
+    record = {"toolUseResult": {"type": "image", "file": file}}
+    rule = LiteralReplacement("collision", "literal collision", "[REDACTED]")
+
+    sanitized = sanitize_capture(
+        json.dumps(record),
+        SanitizationRules(literal_replacements=(rule,)),
+        format="json",
+    )
+    actual = json.loads(sanitized.text)
+
+    assert actual["toolUseResult"]["file"] == expected
+
+
 def test_json_redaction_handles_escapes_without_changing_keys_or_scalar_types():
     rules = SanitizationRules(
         literal_replacements=(
