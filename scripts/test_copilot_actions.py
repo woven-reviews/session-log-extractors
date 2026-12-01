@@ -10,6 +10,8 @@ from session_log_extractors import extract_copilot_session_log as extractor
 from session_log_extractors.extract_copilot_session_log import interpret_source
 from session_log_extractors.session_log_envelope import export_session
 
+_SEARCH_TOOLS = {"glob", "grep"}
+
 
 def _exported_calls(session, envelope):
     calls = {}
@@ -33,12 +35,10 @@ def test_native_file_actions_preserve_paths_outcomes_and_modification_evidence(l
 
     assert session == before
     calls = _exported_calls(session, envelope)
-    completions = {}
-    for record in source.state_records:
-        if record["type"] == copilot_protocol.TOOL_EXECUTION_COMPLETE:
-            completions[record["data"]["toolCallId"]] = record["data"]
+    native_tools, completions = _native_tool_records(source)
     names = set()
-    failed_creates = []
+    failed_creates = set()
+    searches = {}
     confirmed = []
     for action in session["file_actions"]:
         if action["activity"] is None:
@@ -46,6 +46,8 @@ def test_native_file_actions_preserve_paths_outcomes_and_modification_evidence(l
             continue
         call = calls[action["native_id"]]
         names.add(action["action_name"])
+        if action["action_name"] in _SEARCH_TOOLS:
+            searches[action["native_id"]] = action["action_name"]
         assert action in call["file_actions"]
         assert action["path"] == call["input"].get("path")
         result = completions.get(action["native_id"], {})
@@ -59,27 +61,41 @@ def test_native_file_actions_preserve_paths_outcomes_and_modification_evidence(l
         if call["name"] == "view" or expected == "failed":
             assert action["change"] is None
         if call["name"] == "create" and expected == "failed":
-            failed_creates.append(action)
+            failed_creates.add(action["native_id"])
     assert {"view", "create", "edit"} <= names, (
         "Capture lacks required native file tools"
     )
-    assert names & {"glob", "grep"}, "Capture lacks native local search"
-    recorded_failures = set()
-    for action in failed_creates:
-        recorded_failures.add(action["native_id"])
-    assert recorded_failures == _failed_create_ids(calls, completions)
+    recorded_searches = {}
+    for call_id, name in native_tools.items():
+        if name in _SEARCH_TOOLS:
+            recorded_searches[call_id] = name
+    assert set(recorded_searches.values()) == _SEARCH_TOOLS, (
+        "Capture must exercise both glob and grep"
+    )
+    assert searches == recorded_searches
+    recorded_failures = _failed_create_ids(native_tools, completions)
+    assert recorded_failures, "Capture must exercise failed creates"
+    assert failed_creates == recorded_failures
     assert confirmed, "Capture must exercise per-path fileEdits"
     assert "file_actions" not in envelope
 
 
-def _failed_create_ids(calls, completions):
+def _native_tool_records(source):
+    tools = {}
+    completions = {}
+    for record in source.state_records:
+        data = record["data"]
+        if record["type"] == copilot_protocol.TOOL_EXECUTION_START:
+            tools[data["toolCallId"]] = data["toolName"]
+        if record["type"] == copilot_protocol.TOOL_EXECUTION_COMPLETE:
+            completions[data["toolCallId"]] = data
+    return tools, completions
+
+
+def _failed_create_ids(native_tools, completions):
     failed_calls = set()
     for call_id, completion in completions.items():
-        if (
-            call_id in calls
-            and calls[call_id]["name"] == "create"
-            and completion.get("success") is False
-        ):
+        if native_tools.get(call_id) == "create" and completion.get("success") is False:
             failed_calls.add(call_id)
     return failed_calls
 

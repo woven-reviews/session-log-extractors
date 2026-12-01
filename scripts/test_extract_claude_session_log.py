@@ -15,6 +15,7 @@ import re
 import shutil
 import tempfile
 from copy import deepcopy
+from itertools import dropwhile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
@@ -87,6 +88,26 @@ def test_capture_without_large_read_reports_missing_evidence():
         AssertionError, match="Capture lacks an ID-linked multibyte Read"
     ):
         large_read_interaction(entries)
+
+
+def test_large_read_selection_ignores_an_earlier_unrelated_large_result():
+    entries = _recorded_session_entries()
+    assistant, result, _ = large_read_interaction(entries)
+    unrelated_assistant = deepcopy(assistant)
+    unrelated_result = deepcopy(result)
+    unrelated_call = _content_block(unrelated_assistant, "tool_use")
+    unrelated_output = _content_block(unrelated_result, "tool_result")
+    unrelated_call["id"] = "unrelated-read"
+    unrelated_call["input"]["file_path"] = "/tmp/large-ascii.txt"
+    unrelated_output["tool_use_id"] = unrelated_call["id"]
+    unrelated_output["content"] = "x" * 10_001
+
+    selected_assistant, selected_result, _ = large_read_interaction(
+        [unrelated_assistant, unrelated_result, *entries]
+    )
+
+    assert selected_assistant is assistant
+    assert selected_result is result
 
 
 def _capture_session_id():
@@ -1222,6 +1243,34 @@ def test_native_resumed_session_lists_multiple_models():
     assert model_commands
 
 
+def _post_compaction_recall(entries, marker):
+    remaining = dropwhile(lambda entry: not entry.get("isCompactSummary"), entries)
+    summary = next(remaining, None)
+    assert summary is not None, "Capture lacks the manual compaction summary"
+
+    # The fixture scenario sends the recall as the first typed prompt after compaction.
+    for entry in remaining:
+        if entry.get("promptSource") == claude_protocol.PROMPT_TYPED:
+            prompt = entry
+            break
+    else:
+        pytest.fail("Capture lacks the typed follow-up after compaction")
+
+    for entry in remaining:
+        if entry.get("promptSource") == claude_protocol.PROMPT_TYPED:
+            break
+        if entry.get("type") != claude_protocol.ASSISTANT_RECORD:
+            continue
+        for block in _content_blocks(entry):
+            if (
+                isinstance(block, dict)
+                and block.get("type") == claude_protocol.TEXT_BLOCK
+            ):
+                if marker in block["text"]:
+                    return prompt, entry
+    pytest.fail("Capture lacks an assistant recall before the next typed prompt")
+
+
 def test_native_continued_conversation_keeps_follow_up_in_one_session():
     entries = _recorded_session_entries()
     session_ids = set()
@@ -1229,33 +1278,27 @@ def test_native_continued_conversation_keeps_follow_up_in_one_session():
         if "sessionId" in entry:
             session_ids.add(entry["sessionId"])
     assert session_ids == {TRANSCRIPT.stem}
+    opening = _initial_capture_message()["message"]["content"]
+    marker = re.search(r"CAPTURE_CONTEXT_\w+", opening)[0]
+    prompt, reply = _post_compaction_recall(entries, marker)
+
     events = eclog.interpret_source(ClaudeSource(Path("session.jsonl"), entries))[
         "events"
     ]
-    opening = _initial_capture_message()["message"]["content"]
-    marker = re.search(r"CAPTURE_CONTEXT_\w+", opening)[0]
-    summary = None
-    recall_replies = []
-    for entry in entries:
-        if entry.get("isCompactSummary"):
-            summary = entry["uuid"]
-        if summary is None or entry.get("type") != "assistant":
-            continue
-        for block in _content_blocks(entry):
-            if (
-                isinstance(block, dict)
-                and block.get("type") == "text"
-                and marker in block["text"]
-            ):
-                recall_replies.append(entry["uuid"])
-    assert recall_replies, "Capture lacks an assistant recall after manual compaction"
+    recorded_ids = {prompt["uuid"], reply["uuid"]}
+    retained = []
     for event in events:
-        if event.get("id") in recall_replies:
-            assert event["role"] == "assistant"
-            assert marker in event["text"]
-            break
-    else:
-        pytest.fail("Recorded post-compaction recall is missing from the session")
+        if event.get("id") in recorded_ids:
+            retained.append(event)
+
+    assert len(retained) == 2, "The recorded follow-up and reply must both survive"
+    user, assistant = retained
+    assert user["id"] == prompt["uuid"]
+    assert user["role"] == "user"
+    assert user["text"] == prompt["message"]["content"]
+    assert assistant["id"] == reply["uuid"]
+    assert assistant["role"] == "assistant"
+    assert marker in assistant["text"]
 
 
 def test_build_raw_envelope_preserves_metadata_and_events():
