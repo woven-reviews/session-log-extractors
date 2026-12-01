@@ -64,13 +64,9 @@ def test_interactive_human_text_is_candidate_without_stripping_literal_markup(
 ):
     matches = []
     for entry in claude.load_entries(TRANSCRIPT):
-        if entry.get("promptSource") != claude_protocol.PROMPT_TYPED:
-            continue
-        # The full-capture tests check actual queued attachments. Exercise both
-        # promptSource spellings in this controlled human-provenance case.
-        entry["promptSource"] = prompt_source
-        matches.append(entry)
-    assert matches, "Capture lacks a native typed human input"
+        if entry.get("promptSource") == prompt_source:
+            matches.append(entry)
+    assert matches, f"Capture lacks native {prompt_source} human input"
     for entry in matches:
         expected_text = entry["message"]["content"]
         if isinstance(expected_text, list):

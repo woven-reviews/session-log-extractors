@@ -86,6 +86,7 @@ def test_native_actions_tasks_and_invocations_survive_production_export(limit):
     assert {"Write", "Edit", "NotebookEdit"} <= confirmed, (
         "Capture lacks a confirmed write, edit or notebook modification"
     )
+    assert "Read" not in confirmed, "A native Read must not record a file change"
     assert tasks
     skills = []
     commands = []

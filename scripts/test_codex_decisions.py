@@ -51,6 +51,8 @@ def test_native_proposals_and_approval_keep_unknown_version_ownership():
         activity = version["activity"]
         message = session["events"][activity["message_i"]]
         assert isinstance(version["text"], str) and version["text"].strip()
+        recorded_block = "<proposed_plan>" + version["text"] + "</proposed_plan>"
+        assert recorded_block in message["text"]
         assert version["kind"] == "proposed"
         assert "edited_from" not in version
         assert message["plan_versions"] == [version]

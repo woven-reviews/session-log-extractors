@@ -94,6 +94,7 @@ def test_native_edited_plan_preserves_versions_and_links():
     proposed, edited = call["plan_versions"]
     assert proposed["text"] == _plan_call_block(pair[0])["input"]["plan"]
     assert edited["text"] == pair[1]["toolUseResult"]["plan"]
+    assert edited["text"] == (ROOT / "assets/plan-after-editor.md").read_text()
     assert edited["edited_from"]["version_ref"] == proposed["ref"]
     (presentation,) = call["plan_presentations"]
     assert presentation["version"]["version_ref"] == proposed["ref"]
@@ -345,13 +346,28 @@ def test_legacy_settings_variant_retains_source_without_native_kind():
     )
 
 
+def _native_alternate_plan_rejection():
+    entries = load_entries(TRANSCRIPT)
+    plan_calls = {}
+    for entry in entries:
+        if entry.get("type") != "assistant":
+            continue
+        for block in entry.get("message", {}).get("content", []):
+            if block.get("name") == "ExitPlanMode":
+                plan_calls[block["id"]] = entry
+    for result in entries:
+        if result.get("toolUseResult") != "User rejected tool use":
+            continue
+        call_id = _result_block(result)["tool_use_id"]
+        if call_id in plan_calls:
+            return plan_calls[call_id], result
+    pytest.fail("Capture lacks a native alternate plan rejection")
+
+
 def test_alternate_rejection_establishes_refusal_when_text_is_unavailable():
-    assistant, result = _interaction(
-        claude_protocol.EXIT_PLAN_MODE, "CAPTURE_PLAN_REJECT_"
-    )
+    assistant, result = _native_alternate_plan_rejection()
     _result_block(result)["content"] = None
     result.pop("toolDenialKind")
-    result["toolUseResult"] = "User rejected tool use"
     call = _call(export_session(_session([assistant, result]), 1))
     assert call["permission_refusals"][0]["source"] == "candidate"
     assert call["permission_refusals"][0]["native_variant"] is None

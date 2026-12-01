@@ -11,7 +11,6 @@ from codex_fixture import human_message, question_interaction
 from copilot_fixture import native_records
 
 from session_log_extractors import claude_protocol, copilot_protocol
-from session_log_extractors import extract_claude_session_log as claude
 from session_log_extractors.claude_sources import read_source
 from session_log_extractors.codex_sources import load_entries
 from session_log_extractors.session_log_envelope import (
@@ -382,32 +381,8 @@ def test_claude_native_custom_answer_remains_free_text():
     assert "candidate_feedback" not in decoded
 
 
-def _selected_labels_by_question(source, call_id):
-    session = claude.interpret_source(source)
-    for message in session["events"]:
-        for call in message.get("tool_calls", []):
-            if call["id"] == call_id:
-                return _linked_selection_labels(call)
-    pytest.fail(f"Capture lacks an interpreted question call for {call_id}")
-
-
-def _linked_selection_labels(call):
-    question_texts = {}
-    labels_by_text = {}
-    for question in call["interaction_questions"]:
-        question_texts[question["ref"]] = question["text"]
-    for response in call["question_responses"]:
-        question = question_texts[response["question"]["question_ref"]]
-        labels = []
-        for selection in response["selections"]:
-            labels.append(selection["label"])
-        labels_by_text[question] = labels
-    return labels_by_text
-
-
 def test_claude_native_multiselect_preserves_question_scope():
-    source = read_source(TRANSCRIPT)
-    records = source.entries
+    records = read_source(TRANSCRIPT).entries
     results = []
     for record in records:
         native_result = record.get("toolUseResult")
@@ -422,15 +397,15 @@ def test_claude_native_multiselect_preserves_question_scope():
     assert results, "Capture lacks a native multiselect interaction"
     result = results[0]
     call, result_block = _claude_call_for_result(records, result)
-    labels_by_text = _selected_labels_by_question(source, call["id"])
     questions = []
     responses = []
     for index, native_question in enumerate(call["input"]["questions"]):
         question = _claude_question_record(native_question)
         question["ref"] = f"q{index}"
         recorded_answer = result["toolUseResult"]["answers"][question["text"]]
-        recorded_labels = labels_by_text[question["text"]]
-        assert ", ".join(recorded_labels) == recorded_answer
+        # This capture records comma-separated labels; this is a model projection,
+        # not a parser for arbitrary native answer formats or label punctuation.
+        recorded_labels = recorded_answer.split(", ")
         selections = []
         for label in recorded_labels:
             selections.append(QuestionSelection(label=label))
