@@ -572,6 +572,39 @@ def test_command_notice_and_arguments_need_unique_supported_rendered_boundaries(
     assert actual == [data["transformedContent"]]
 
 
+@pytest.mark.parametrize(
+    ("rendered_body", "expected_range"),
+    [
+        ('Echo these words: café, "quoted" 雪.', 'café, "quoted" 雪'),
+        ('Echo these words: cafe, "quoted" 雪.', None),
+        (
+            'Echo these words: café, "quoted" 雪. Echo these words: café, "quoted" 雪.',
+            None,
+        ),
+    ],
+)
+def test_inline_command_arguments_require_a_unique_verified_expansion(
+    rendered_body, expected_range
+):
+    source, invocation, submission = _native_command_records()
+    data = submission["data"]
+    command = "/" + invocation["data"]["name"]
+    notice = f'The user explicitly invoked the "{command}" skill. Follow its instructions now.'
+    invocation["data"]["content"] = "Echo these words: $ARGUMENTS."
+    data["content"] = f'{command} café, "quoted" 雪'
+    data["transformedContent"] = f"{notice}\n\n{rendered_body}"
+    index = authorship.record_index(source.state_records)
+
+    text, spans = authorship.user_content(submission, index)
+
+    message = {"text": text, "authorship": spans}
+    if expected_range is None:
+        assert _text_from_source(message, "unknown") == [text]
+    else:
+        assert _text_from_source(message, "candidate") == [notice, expected_range]
+        assert _text_from_source(message, "harness") == ["\n\nEcho these words: ", "."]
+
+
 def test_command_provenance_uses_parent_ids_instead_of_encounter_order():
     source, invocation, submission = _native_command_records()
     source.state_records.remove(invocation)
