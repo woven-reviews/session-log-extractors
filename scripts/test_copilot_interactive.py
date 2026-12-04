@@ -6,9 +6,6 @@ from copy import deepcopy
 
 import pytest
 from copilot_fixture import (
-    ASSETS,
-    SESSION_ID,
-    STATE_ROOT,
     native_source,
     recorded_calls,
 )
@@ -18,8 +15,8 @@ from session_log_extractors import extract_copilot_session_log as copilot
 from session_log_extractors.session_log_envelope import export_session
 
 
-def test_native_human_markup_survives_interpretation():
-    source = native_source()
+def test_native_human_markup_survives_interpretation(copilot_replay):
+    source = native_source(copilot_replay.main)
     native = None
     for record in source.state_records:
         if (
@@ -48,8 +45,8 @@ def test_native_human_markup_survives_interpretation():
     assert message["text"] == native["data"]["transformedContent"]
 
 
-def test_native_plan_decisions_follow_boolean_approval_and_feedback():
-    source = native_source()
+def test_native_plan_decisions_follow_boolean_approval_and_feedback(copilot_replay):
+    source = native_source(copilot_replay.main)
     session = copilot.interpret_source(source)
     calls = recorded_calls(session)
     decisions = []
@@ -74,8 +71,8 @@ def test_native_plan_decisions_follow_boolean_approval_and_feedback():
     assert set(decisions) == {"approved", "rejected"}
 
 
-def test_native_child_messages_keep_their_recorded_agent_identity():
-    source = native_source()
+def test_native_child_messages_keep_their_recorded_agent_identity(copilot_replay):
+    source = native_source(copilot_replay.main)
     child_messages = {}
     for record in source.state_records:
         if record["type"] == copilot_protocol.ASSISTANT_MESSAGE and record.get(
@@ -99,8 +96,8 @@ def test_native_child_messages_keep_their_recorded_agent_identity():
     assert observed == child_messages
 
 
-def test_native_user_shell_retains_command_and_complete_result():
-    source = native_source()
+def test_native_user_shell_retains_command_and_complete_result(copilot_replay):
+    source = native_source(copilot_replay.main)
     requests = []
     for record in source.state_records:
         if record["type"] == "tool.user_requested":
@@ -128,8 +125,8 @@ def test_native_user_shell_retains_command_and_complete_result():
     assert session == original
 
 
-def test_complete_native_inputs_results_and_ownership():
-    source = native_source()
+def test_complete_native_inputs_results_and_ownership(copilot_replay):
+    source = native_source(copilot_replay.main)
     session = copilot.interpret_source(source)
     calls = recorded_calls(session)
     results = {}
@@ -163,8 +160,8 @@ def test_complete_native_inputs_results_and_ownership():
     assert completions == len(results)
 
 
-def test_large_native_write_and_long_paths_are_complete():
-    session = copilot.interpret_source(native_source())
+def test_large_native_write_and_long_paths_are_complete(copilot_replay):
+    session = copilot.interpret_source(native_source(copilot_replay.main))
     writes = []
     long_paths = []
     for call in recorded_calls(session).values():
@@ -186,8 +183,8 @@ def test_large_native_write_and_long_paths_are_complete():
 
 
 @pytest.mark.parametrize("budget", [0, 17, 4096, -1])
-def test_native_export_budgets_keep_inputs_and_do_not_mutate(budget):
-    session = copilot.interpret_source(native_source())
+def test_native_export_budgets_keep_inputs_and_do_not_mutate(copilot_replay, budget):
+    session = copilot.interpret_source(native_source(copilot_replay.main))
     original = deepcopy(session)
     exported = export_session(session, budget)
     assert len(exported["events"]) == len(session["events"])
@@ -221,8 +218,8 @@ def test_native_export_budgets_keep_inputs_and_do_not_mutate(budget):
     assert session == original
 
 
-def test_native_budget_splits_an_actual_multibyte_character():
-    session = copilot.interpret_source(native_source())
+def test_native_budget_splits_an_actual_multibyte_character(copilot_replay):
+    session = copilot.interpret_source(native_source(copilot_replay.main))
     candidates = []
     for message in session["events"]:
         for call in message.get("tool_calls", []):
@@ -303,8 +300,8 @@ def _native_attached_images(source):
     return groups
 
 
-def test_native_attachment_bytes_types_order_and_message_ownership():
-    source = native_source()
+def test_native_attachment_bytes_types_order_and_message_ownership(copilot_replay):
+    source = native_source(copilot_replay.main)
     groups = _native_attached_images(source)
     session = copilot.interpret_source(source)
     messages = {}
@@ -321,7 +318,7 @@ def test_native_attachment_bytes_types_order_and_message_ownership():
             assert image["data"] == asset["data"]
             assert image["media_type"] == asset["mimeType"]
             expected_bytes = (
-                ASSETS / attachment["displayName"].removeprefix("@")
+                copilot_replay.assets / attachment["displayName"].removeprefix("@")
             ).read_bytes()
             assert base64.b64decode(image["data"]) == expected_bytes
             seen.add(image["media_type"])
@@ -330,8 +327,8 @@ def test_native_attachment_bytes_types_order_and_message_ownership():
     assert {"image/png", "image/jpeg", "image/gif", "image/webp"} <= seen
 
 
-def test_native_permission_refusals_keep_human_and_configured_sources():
-    session = copilot.interpret_source(native_source())
+def test_native_permission_refusals_keep_human_and_configured_sources(copilot_replay):
+    session = copilot.interpret_source(native_source(copilot_replay.main))
     refusals = {}
     for call in recorded_calls(session).values():
         for refusal in call.get("permission_refusals", []):
@@ -349,11 +346,15 @@ def test_native_permission_refusals_keep_human_and_configured_sources():
     assert "shell(touch)" in " ".join(explanations)
 
 
-def test_native_cli_stdout_and_file_agree(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(copilot.copilot_sources, "COPILOT_STATE_ROOT", STATE_ROOT)
+def test_native_cli_stdout_and_file_agree(
+    copilot_replay, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        copilot.copilot_sources, "COPILOT_STATE_ROOT", copilot_replay.main.parent.parent
+    )
     output = tmp_path / "session.json"
     common = [
-        SESSION_ID,
+        copilot_replay.session_id,
         "--tool-result-bytes",
         "17",
         "--output",
@@ -369,8 +370,8 @@ def test_native_cli_stdout_and_file_agree(tmp_path, monkeypatch, capsys):
     assert "using session:" in stdout_diagnostics.err
 
 
-def test_native_skill_calls_and_slash_arguments_remain_distinct():
-    source = native_source()
+def test_native_skill_calls_and_slash_arguments_remain_distinct(copilot_replay):
+    source = native_source(copilot_replay.main)
     session = copilot.interpret_source(source)
     skill_calls = []
     commands = []
@@ -396,12 +397,12 @@ def test_native_skill_calls_and_slash_arguments_remain_distinct():
     assert command["submitted"]["text"] == expected
 
 
-def test_native_plan_editor_assets_agree_with_approved_plan():
-    before = (ASSETS / "plan-before-editor.md").read_text()
-    after = (ASSETS / "plan-after-editor.md").read_text()
+def test_native_plan_editor_assets_agree_with_approved_plan(copilot_replay):
+    before = (copilot_replay.assets / "plan-before-editor.md").read_text()
+    after = (copilot_replay.assets / "plan-after-editor.md").read_text()
     assert "CAPTURE_PLAN_EDIT_" not in before
     assert "CAPTURE_PLAN_EDIT_" in after
-    session = copilot.interpret_source(native_source())
+    session = copilot.interpret_source(native_source(copilot_replay.main))
     edited_approvals = []
     for call in recorded_calls(session).values():
         for decision in call.get("plan_decisions", []):
@@ -421,8 +422,10 @@ def test_native_plan_editor_assets_agree_with_approved_plan():
     assert "edited_from" not in edited_approvals[0]
 
 
-def test_native_image_tool_result_resolves_bytes_without_changing_raw_payload():
-    source = native_source()
+def test_native_image_tool_result_resolves_bytes_without_changing_raw_payload(
+    copilot_replay,
+):
+    source = native_source(copilot_replay.main)
     session = copilot.interpret_source(source)
     image_calls = []
     for call in recorded_calls(session).values():
@@ -431,7 +434,10 @@ def test_native_image_tool_result_resolves_bytes_without_changing_raw_payload():
     assert len(image_calls) == 1
     (call,) = image_calls
     (image,) = call["result_images"]
-    assert base64.b64decode(image["data"]) == (ASSETS / "red.png").read_bytes()
+    assert (
+        base64.b64decode(image["data"])
+        == (copilot_replay.assets / "red.png").read_bytes()
+    )
     assert image["media_type"] == "image/png"
     blocks = call["result_record"]["content"]["binaryResultsForLlm"]
     assert blocks[0]["assetId"]

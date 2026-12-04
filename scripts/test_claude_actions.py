@@ -4,7 +4,6 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from claude_fixture import TRANSCRIPT
 
 from session_log_extractors import claude_protocol
 from session_log_extractors.claude_sources import ClaudeSource, read_source
@@ -52,8 +51,10 @@ def _result(payload, *, failed=False):
 
 
 @pytest.mark.parametrize("limit", [0, 13, -1])
-def test_native_actions_tasks_and_invocations_survive_production_export(limit):
-    source = read_source(TRANSCRIPT)
+def test_native_actions_tasks_and_invocations_survive_production_export(
+    claude_replay, limit
+):
+    source = read_source(claude_replay.main)
     session = interpret_source(source)
     assert session is not None
     original = deepcopy(session)
@@ -348,8 +349,8 @@ def _native_tool_records(source):
     return recorded_calls, recorded_results
 
 
-def test_native_inputs_results_and_fact_owners_retain_recorded_content():
-    source = read_source(TRANSCRIPT)
+def test_native_inputs_results_and_fact_owners_retain_recorded_content(claude_replay):
+    source = read_source(claude_replay.main)
     recorded_calls, recorded_results = _native_tool_records(source)
     session = interpret_source(source)
     assert session is not None

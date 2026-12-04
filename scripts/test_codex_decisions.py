@@ -29,8 +29,8 @@ def _facts(session, field):
     return facts
 
 
-def test_native_proposals_and_approval_keep_unknown_version_ownership():
-    entries = load_entries(TRANSCRIPT)
+def test_native_proposals_and_approval_keep_unknown_version_ownership(codex_replay):
+    entries = load_entries(codex_replay.main)
     session = _interpret(entries)
 
     versions = _facts(session, "plan_versions")
@@ -63,8 +63,10 @@ def test_native_proposals_and_approval_keep_unknown_version_ownership():
     assert not _facts(session, "plan_presentations")
 
 
-def test_native_settings_refusal_excludes_cancellations_and_assistant_reports():
-    session = _interpret(load_entries(TRANSCRIPT))
+def test_native_settings_refusal_excludes_cancellations_and_assistant_reports(
+    codex_replay,
+):
+    session = _interpret(load_entries(codex_replay.main))
 
     (refusal,) = _facts(session, "permission_refusals")
     assert refusal["source"] == "settings"
@@ -79,8 +81,8 @@ def test_native_settings_refusal_excludes_cancellations_and_assistant_reports():
 
 
 @pytest.mark.parametrize("limit", [0, 17, -1])
-def test_native_facts_survive_caps_without_changing_conversation(limit):
-    session = _interpret(load_entries(TRANSCRIPT))
+def test_native_facts_survive_caps_without_changing_conversation(codex_replay, limit):
+    session = _interpret(load_entries(codex_replay.main))
     before = deepcopy(session)
 
     envelope = export_session(session, limit)

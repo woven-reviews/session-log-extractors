@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 from copilot_fixture import (
     ASSETS,
-    TRANSCRIPT,
     native_records,
     single_image_source,
     write_events_log,
@@ -69,8 +68,8 @@ def test_copilot_preloaded_image_extension_is_per_reference():
     assert actual_media_types == ["image/png", "image/jpeg"]
 
 
-def test_native_reader_and_interpretation_are_source_free(monkeypatch):
-    source = copilot.read_source(TRANSCRIPT)
+def test_native_reader_and_interpretation_are_source_free(copilot_replay, monkeypatch):
+    source = copilot.read_source(copilot_replay.main)
     expected = copilot.build_raw_envelope(source, -1)
     original = deepcopy(source)
 

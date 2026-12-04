@@ -40,8 +40,10 @@ def _native_kind(source, kind):
     raise AssertionError(f"Capture lacks required native content kind: {kind}")
 
 
-def test_native_candidate_and_injected_blocks_reach_production_json(capsys):
-    source = _source()
+def test_native_candidate_and_injected_blocks_reach_production_json(
+    codex_replay, capsys
+):
+    source = codex.read_source(codex_replay.main)
     native = fixture.human_message(source.entries)
     context = _native_kind(source, codex_protocol.ENVIRONMENT_CONTEXT)
     session = codex.interpret_source(source)
@@ -56,7 +58,7 @@ def test_native_candidate_and_injected_blocks_reach_production_json(capsys):
     assert span["ts"] == context["timestamp"]
     assert span["markers"]
     original = deepcopy(session)
-    result = codex.main(["--transcript", str(fixture.TRANSCRIPT), "--output", "-"])
+    result = codex.main(["--transcript", str(codex_replay.main), "--output", "-"])
     assert result == 0
     cli_events = json.loads(capsys.readouterr().out)["events"]
     exported = export_session(session)
@@ -66,8 +68,8 @@ def test_native_candidate_and_injected_blocks_reach_production_json(capsys):
     assert session == original
 
 
-def test_mixed_native_blocks_keep_codepoint_offsets_and_recorded_markers():
-    source = _source()
+def test_mixed_native_blocks_keep_codepoint_offsets_and_recorded_markers(codex_replay):
+    source = codex.read_source(codex_replay.main)
     native = fixture.human_message(source.entries)
     context = _native_kind(source, codex_protocol.ENVIRONMENT_CONTEXT)
     # Combine captured blocks, changing only candidate text for the Unicode edge.
@@ -132,8 +134,8 @@ def test_unsupported_evidence_stays_unknown_and_preserved(change):
         assert {"type": "future", "detail": [None, 1]} in values
 
 
-def test_native_images_keep_candidate_prompt_and_image_ownership():
-    source = _source()
+def test_native_images_keep_candidate_prompt_and_image_ownership(codex_replay):
+    source = codex.read_source(codex_replay.main)
     checked = 0
     session = codex.interpret_source(source)
     exported = export_session(session)
@@ -155,8 +157,8 @@ def test_native_images_keep_candidate_prompt_and_image_ownership():
     assert checked == 2
 
 
-def test_native_skill_expansion_is_harness_but_its_selection_is_candidate():
-    source = _source()
+def test_native_skill_expansion_is_harness_but_its_selection_is_candidate(codex_replay):
+    source = codex.read_source(codex_replay.main)
     session = codex.interpret_source(source)
     selections = []
     expansions = []
@@ -177,8 +179,8 @@ def test_native_skill_expansion_is_harness_but_its_selection_is_candidate():
     assert len(expansions) == len(selections) == 2
 
 
-def test_native_user_shell_command_and_outcome_remain_candidate_activity():
-    source = _source()
+def test_native_user_shell_command_and_outcome_remain_candidate_activity(codex_replay):
+    source = codex.read_source(codex_replay.main)
     native = _native_kind(source, codex_protocol.USER_SHELL_COMMAND)
     session = codex.interpret_source(source)
     message = _message(session, native)
@@ -193,8 +195,10 @@ def test_native_user_shell_command_and_outcome_remain_candidate_activity():
 
 
 @pytest.mark.parametrize("child", [False, True])
-def test_native_agent_deliveries_are_other_agent_without_inherited_human_inputs(child):
-    path = fixture.CHILD_TRANSCRIPT if child else fixture.TRANSCRIPT
+def test_native_agent_deliveries_are_other_agent_without_inherited_human_inputs(
+    codex_replay, child
+):
+    path = codex_replay.require_child() if child else codex_replay.main
     source = codex.read_source(path)
     session = codex.interpret_source(source)
     messages = fixture.response_items(source.entries, codex_protocol.AGENT_MESSAGE)
@@ -265,8 +269,8 @@ def test_malformed_provenance_never_becomes_candidate(value):
     assert _sources(message) == ["unknown"]
 
 
-def test_all_native_human_text_preserves_words_and_candidate_authorship():
-    source = _source()
+def test_all_native_human_text_preserves_words_and_candidate_authorship(codex_replay):
+    source = codex.read_source(codex_replay.main)
     session = codex.interpret_source(source)
     checked = 0
     literal_xml_seen = False
@@ -368,8 +372,8 @@ def test_incomplete_agent_evidence_remains_unknown(change):
 
 
 @pytest.mark.parametrize("child", [False, True])
-def test_complete_native_capture_has_no_unresolved_text_activity(child):
-    path = fixture.CHILD_TRANSCRIPT if child else fixture.TRANSCRIPT
+def test_complete_native_capture_has_no_unresolved_text_activity(codex_replay, child):
+    path = codex_replay.require_child() if child else codex_replay.main
     source = codex.read_source(path)
     session = codex.interpret_source(source)
     exported = export_session(session)
@@ -427,8 +431,8 @@ def test_primary_response_recognition_does_not_hide_conflicting_evidence(change)
     assert spans[0]["end"] == len(text)
 
 
-def test_native_capture_flags_new_unsupported_tools():
-    session = codex.interpret_source(codex.read_source(fixture.TRANSCRIPT))
+def test_native_capture_flags_new_unsupported_tools(codex_replay):
+    session = codex.interpret_source(codex.read_source(codex_replay.main))
     unexpected = sorted(
         set(session["unsupported_tools"]) - {"exec", "wait_agent", "wait"}
     )

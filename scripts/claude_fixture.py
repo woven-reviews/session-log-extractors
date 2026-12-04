@@ -5,8 +5,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent / "fixtures" / "claude" / "2.1.312"
 NATIVE = ROOT / "native"
-(TRANSCRIPT,) = NATIVE.glob("*.jsonl")
-(CHILD_TRANSCRIPT,) = (TRANSCRIPT.with_suffix("") / "subagents").glob("*.jsonl")
+TRANSCRIPT = NATIVE / "65036844-09ed-4e91-8ed7-8636dfd163db.jsonl"
+CHILD_TRANSCRIPT = (
+    TRANSCRIPT.with_suffix("") / "subagents" / "agent-a2923ceb80fc3e3ac.jsonl"
+)
 ASSETS = ROOT / "assets"
 
 

@@ -12,9 +12,9 @@ from session_log_extractors.claude_sources import ClaudeSource
 from session_log_extractors.session_log_envelope import export_session
 
 
-def _recorded_user(marker):
+def _recorded_user(marker, transcript=TRANSCRIPT):
     matches = []
-    for entry in claude.load_entries(TRANSCRIPT):
+    for entry in claude.load_entries(transcript):
         content = entry.get("message", {}).get("content")
         if entry.get("type") == claude_protocol.USER_RECORD and isinstance(
             content, str
@@ -26,9 +26,9 @@ def _recorded_user(marker):
     return entry
 
 
-def _queued_record():
+def _queued_record(transcript=TRANSCRIPT):
     matches = []
-    for entry in claude.load_entries(TRANSCRIPT):
+    for entry in claude.load_entries(transcript):
         if entry.get("attachment", {}).get("type") == "queued_command":
             matches.append(entry)
     assert len(matches) == 1, "Expected a native queued command"
@@ -60,10 +60,11 @@ def _sources(message):
     "prompt_source", [claude_protocol.PROMPT_TYPED, claude_protocol.PROMPT_QUEUED]
 )
 def test_interactive_human_text_is_candidate_without_stripping_literal_markup(
+    claude_replay,
     prompt_source,
 ):
     matches = []
-    for entry in claude.load_entries(TRANSCRIPT):
+    for entry in claude.load_entries(claude_replay.main):
         if entry.get("promptSource") != claude_protocol.PROMPT_TYPED:
             continue
         # The full-capture tests check actual queued attachments. Exercise both
@@ -88,15 +89,15 @@ def test_interactive_human_text_is_candidate_without_stripping_literal_markup(
         assert span["start"] == 0 and span["end"] == len(expected_text)
         assert span["ts"] == entry["timestamp"]
         assert {"field": "origin.kind", "value": "human"} in span["markers"]
-    literal_markup = _recorded_user("CAPTURE_LITERAL_MARKUP")
+    literal_markup = _recorded_user("CAPTURE_LITERAL_MARKUP", claude_replay.main)
     literal_message = _single_message(literal_markup)
     assert literal_message["text"] == literal_markup["message"]["content"]
     assert _sources(literal_message) == ["candidate"]
 
 
-def test_native_injected_records_remain_harness_activity():
+def test_native_injected_records_remain_harness_activity(claude_replay):
     entries = []
-    for entry in claude.load_entries(TRANSCRIPT):
+    for entry in claude.load_entries(claude_replay.main):
         origin = entry.get("origin", {})
         if entry.get("type") == claude_protocol.USER_RECORD and (
             entry.get("isMeta")
@@ -119,8 +120,8 @@ def test_native_injected_records_remain_harness_activity():
         assert message["authorship"][0]["ts"] == entry["timestamp"]
 
 
-def test_native_queued_prompt_has_candidate_words_inside_harness_wrapper():
-    entry = _queued_record()
+def test_native_queued_prompt_has_candidate_words_inside_harness_wrapper(claude_replay):
+    entry = _queued_record(claude_replay.main)
     attachment = entry["attachment"]
     original = deepcopy(entry)
     message = _single_message(entry)
@@ -145,8 +146,10 @@ def test_native_queued_prompt_has_candidate_words_inside_harness_wrapper():
     assert entry == original
 
 
-def test_full_native_cli_preserves_order_ownership_and_authorship(capsys):
-    entries = claude.load_entries(TRANSCRIPT)
+def test_full_native_cli_preserves_order_ownership_and_authorship(
+    claude_replay, capsys
+):
+    entries = claude.load_entries(claude_replay.main)
     original = deepcopy(entries)
     session = _interpret(entries)
     native_ids = []
@@ -160,9 +163,11 @@ def test_full_native_cli_preserves_order_ownership_and_authorship(capsys):
         assert position > last_position
         last_position = position
         emitted_ids.append(message["id"])
-    queued = _queued_record()
+    queued = _queued_record(claude_replay.main)
     assert emitted_ids.count(queued["uuid"]) == 1
-    exit_status = claude.main(["--transcript", str(TRANSCRIPT), "--output", "-"])
+    exit_status = claude.main(
+        ["--transcript", str(claude_replay.main), "--output", "-"]
+    )
     assert exit_status == 0
     exported = json.loads(capsys.readouterr().out)
     for message, actual in zip(session["events"], exported["events"], strict=True):
@@ -273,9 +278,9 @@ def test_peer_with_missing_body_remains_unknown_even_when_meta():
     assert _sources(message) == ["unknown"]
 
 
-def test_image_only_injection_retains_images_without_empty_ranges():
+def test_image_only_injection_retains_images_without_empty_ranges(claude_replay):
     matches = []
-    for entry in claude.load_entries(TRANSCRIPT):
+    for entry in claude.load_entries(claude_replay.main):
         content = entry.get("message", {}).get("content")
         if entry.get("type") != claude_protocol.USER_RECORD or not isinstance(
             content, list
@@ -384,9 +389,9 @@ def test_queued_empty_activity_and_malformed_attachment_do_not_create_messages()
     assert session["events"] == []
 
 
-def _recorded_interruptions():
+def _recorded_interruptions(transcript=TRANSCRIPT):
     interruptions = []
-    for entry in claude.load_entries(TRANSCRIPT):
+    for entry in claude.load_entries(transcript):
         content = entry.get("message", {}).get("content")
         if content == [
             {
@@ -399,8 +404,10 @@ def _recorded_interruptions():
     return interruptions
 
 
-def test_native_user_interruptions_remain_candidate_visible_through_export():
-    entries = _recorded_interruptions()
+def test_native_user_interruptions_remain_candidate_visible_through_export(
+    claude_replay,
+):
+    entries = _recorded_interruptions(claude_replay.main)
     original = deepcopy(entries)
     session = _interpret(entries)
     exported = export_session(session)
@@ -453,9 +460,9 @@ def test_explicit_injection_evidence_overrides_control_notice_spelling():
     assert actual_sources == ["harness"]
 
 
-def _recorded_shell_input():
+def _recorded_shell_input(transcript=TRANSCRIPT):
     matches = []
-    for entry in claude.load_entries(TRANSCRIPT):
+    for entry in claude.load_entries(transcript):
         content = entry.get("message", {}).get("content")
         if isinstance(content, str) and content.startswith("<bash-input>"):
             matches.append(entry)
@@ -464,8 +471,10 @@ def _recorded_shell_input():
     return entry
 
 
-def test_native_user_shell_command_remains_candidate_visible_through_export():
-    entry = _recorded_shell_input()
+def test_native_user_shell_command_remains_candidate_visible_through_export(
+    claude_replay,
+):
+    entry = _recorded_shell_input(claude_replay.main)
     original = deepcopy(entry)
     session = _interpret([entry])
     (message,) = session["events"]
@@ -622,8 +631,12 @@ def _recorded_custom_command():
     return entry
 
 
-def test_native_human_command_invocation_and_arguments_are_candidate_activity():
-    entry, command, arguments = workspace_command(claude.load_entries(TRANSCRIPT))
+def test_native_human_command_invocation_and_arguments_are_candidate_activity(
+    claude_replay,
+):
+    entry, command, arguments = workspace_command(
+        claude.load_entries(claude_replay.main)
+    )
     original = deepcopy(entry)
     session = _interpret([entry])
     (message,) = session["events"]
@@ -678,9 +691,9 @@ def test_command_authorship_is_independent_of_fixture_command_name():
     assert message["command"] == "/other-command"
 
 
-def _recorded_model_invocations():
+def _recorded_model_invocations(transcript=TRANSCRIPT):
     matches = []
-    for entry in claude.load_entries(TRANSCRIPT):
+    for entry in claude.load_entries(transcript):
         content = entry.get("message", {}).get("content")
         if entry.get("type") == claude_protocol.USER_RECORD and isinstance(
             content, str
@@ -691,8 +704,8 @@ def _recorded_model_invocations():
     return matches
 
 
-def test_native_model_selector_invocations_remain_candidate_visible():
-    entries = _recorded_model_invocations()
+def test_native_model_selector_invocations_remain_candidate_visible(claude_replay):
+    entries = _recorded_model_invocations(claude_replay.main)
     original = deepcopy(entries)
     session = _interpret(entries)
     exported = export_session(session)
@@ -845,10 +858,10 @@ def test_model_result_link_respects_native_shape_and_injection_provenance(shape)
     assert actual_sources == [expected_source]
 
 
-def _recorded_compact_invocations():
+def _recorded_compact_invocations(transcript=TRANSCRIPT):
     matches = []
     forms = set()
-    for entry in claude.load_entries(TRANSCRIPT):
+    for entry in claude.load_entries(transcript):
         content = entry.get("message", {}).get("content")
         if entry.get("type") != claude_protocol.USER_RECORD or not isinstance(
             content, str
@@ -864,8 +877,10 @@ def _recorded_compact_invocations():
     return matches
 
 
-def test_both_native_compaction_invocation_forms_remain_candidate_visible():
-    entries = _recorded_compact_invocations()
+def test_both_native_compaction_invocation_forms_remain_candidate_visible(
+    claude_replay,
+):
+    entries = _recorded_compact_invocations(claude_replay.main)
     original = deepcopy(entries)
     session = _interpret(entries)
     exported = export_session(session)
@@ -975,8 +990,10 @@ def test_compaction_completion_needs_a_unique_candidate_cli_invocation(parent):
     assert actual_sources == ["unknown"]
 
 
-def test_full_capture_resolves_reviewed_activity_and_keeps_generated_summary_harness():
-    entries = claude.load_entries(TRANSCRIPT)
+def test_full_capture_resolves_reviewed_activity_and_keeps_generated_summary_harness(
+    claude_replay,
+):
+    entries = claude.load_entries(claude_replay.main)
     summaries = {}
     for entry in entries:
         if entry.get("isCompactSummary") is True:
@@ -1006,8 +1023,8 @@ def test_full_capture_resolves_reviewed_activity_and_keeps_generated_summary_har
     )
 
 
-def test_native_capture_flags_new_unsupported_tools():
-    session = _interpret(claude.load_entries(TRANSCRIPT))
+def test_native_capture_flags_new_unsupported_tools(claude_replay):
+    session = _interpret(claude.load_entries(claude_replay.main))
     unexpected = sorted(
         set(session["unsupported_tools"]) - {"ToolSearch", "EnterPlanMode"}
     )

@@ -14,8 +14,8 @@ from session_log_extractors.extract_claude_session_log import (
 from session_log_extractors.session_log_envelope import export_session
 
 
-def _interaction(name, marker="", input_marker=""):
-    entries = load_entries(TRANSCRIPT)
+def _interaction(name, marker="", input_marker="", *, transcript=TRANSCRIPT):
+    entries = load_entries(transcript)
     matches = []
     for entry in entries:
         if entry.get("type") != claude_protocol.ASSISTANT_RECORD:
@@ -60,8 +60,8 @@ def _call(session):
         (claude_protocol.BASH_TOOL, "Permission to use Bash", "settings"),
     ],
 )
-def test_native_refusal_survives_cap(name, marker, source):
-    pair = list(_interaction(name, marker))
+def test_native_refusal_survives_cap(claude_replay, name, marker, source):
+    pair = list(_interaction(name, marker, transcript=claude_replay.main))
     session = _session(pair)
     before = deepcopy(session)
     envelope = export_session(session, 1)
@@ -82,10 +82,12 @@ def test_native_refusal_survives_cap(name, marker, source):
     assert session == before
 
 
-def test_native_edited_plan_preserves_versions_and_links():
+def test_native_edited_plan_preserves_versions_and_links(claude_replay):
     pair = list(
         _interaction(
-            claude_protocol.EXIT_PLAN_MODE, "## Approved Plan (edited by user):"
+            claude_protocol.EXIT_PLAN_MODE,
+            "## Approved Plan (edited by user):",
+            transcript=claude_replay.main,
         )
     )
     session = _session(pair)
@@ -94,7 +96,7 @@ def test_native_edited_plan_preserves_versions_and_links():
     proposed, edited = call["plan_versions"]
     assert proposed["text"] == _plan_call_block(pair[0])["input"]["plan"]
     assert edited["text"] == pair[1]["toolUseResult"]["plan"]
-    assert edited["text"] == (ROOT / "assets/plan-after-editor.md").read_text()
+    assert edited["text"] == (claude_replay.assets / "plan-after-editor.md").read_text()
     assert edited["edited_from"]["version_ref"] == proposed["ref"]
     (presentation,) = call["plan_presentations"]
     assert presentation["version"]["version_ref"] == proposed["ref"]
@@ -270,8 +272,8 @@ def test_legacy_candidate_denial_without_native_kind():
     assert refusal["native_variant"] == "Permission for this tool use was denied."
 
 
-def test_native_capture_has_no_unresolved_refusal_sources():
-    session = _session(load_entries(TRANSCRIPT))
+def test_native_capture_has_no_unresolved_refusal_sources(claude_replay):
+    session = _session(load_entries(claude_replay.main))
     refusals = []
     for event in session["events"]:
         for call in event.get("tool_calls") or []:
@@ -386,9 +388,11 @@ def test_ambiguous_alternate_plan_keeps_content_without_inventing_approval(edite
     assert "plan_presentations" not in record
 
 
-def test_native_as_is_approval_has_one_complete_proposal():
+def test_native_as_is_approval_has_one_complete_proposal(claude_replay):
     assistant, result = _interaction(
-        claude_protocol.EXIT_PLAN_MODE, "## Approved Plan:"
+        claude_protocol.EXIT_PLAN_MODE,
+        "## Approved Plan:",
+        transcript=claude_replay.main,
     )
     call = _call(export_session(_session([assistant, result]), 1))
     (version,) = call["plan_versions"]

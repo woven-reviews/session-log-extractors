@@ -111,8 +111,8 @@ def test_copilot_native_tool_success_keeps_full_call():
     assert "CAPTURE_STDERR_OK" in call["result"]
 
 
-def test_copilot_native_tool_failure_keeps_shell_exit_code():
-    source = native_source()
+def test_copilot_native_tool_failure_keeps_shell_exit_code(copilot_replay):
+    source = native_source(copilot_replay.main)
     failures = []
     for record in source.state_records:
         if record["type"] != copilot_protocol.TOOL_EXECUTION_COMPLETE:
@@ -550,8 +550,8 @@ def test_native_start_without_request_uses_only_recorded_parent(parent):
     assert "CAPTURE_STDOUT_OK" in tool_message["tool_calls"][0]["result"]
 
 
-def test_session_retains_recorded_skills_and_permission_lifecycle():
-    source = native_source()
+def test_session_retains_recorded_skills_and_permission_lifecycle(copilot_replay):
+    source = native_source(copilot_replay.main)
     session = copilot_log.interpret_source(source)
     recorded_skills = []
     for record in source.state_records:

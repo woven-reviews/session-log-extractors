@@ -28,8 +28,10 @@ def _text_from_source(message, source):
     return segments
 
 
-def test_native_human_child_and_steering_inputs_keep_recorded_provenance():
-    source = native_source()
+def test_native_human_child_and_steering_inputs_keep_recorded_provenance(
+    copilot_replay,
+):
+    source = native_source(copilot_replay.main)
     original = deepcopy(source)
     session = copilot.interpret_source(source)
     messages = {}
@@ -69,8 +71,10 @@ def test_native_human_child_and_steering_inputs_keep_recorded_provenance():
     assert source == original
 
 
-def test_native_slash_expansion_retains_candidate_invocation_and_arguments():
-    source = native_source()
+def test_native_slash_expansion_retains_candidate_invocation_and_arguments(
+    copilot_replay,
+):
+    source = native_source(copilot_replay.main)
     expanded = []
     for record in source.state_records:
         if record["type"] != copilot_protocol.USER_MESSAGE:
@@ -113,8 +117,10 @@ def test_native_slash_expansion_retains_candidate_invocation_and_arguments():
                     assert static_text in harness_text
 
 
-def test_native_runtime_context_is_retained_in_source_order_and_exported():
-    source = native_source()
+def test_native_runtime_context_is_retained_in_source_order_and_exported(
+    copilot_replay,
+):
+    source = native_source(copilot_replay.main)
     session = copilot.interpret_source(source)
     original = deepcopy(session)
     exported = export_session(session, 17)
@@ -378,8 +384,10 @@ def test_missing_record_data_has_no_invented_text_or_submission():
     assert actual_submitted_text is None
 
 
-def test_native_assistant_prose_is_harness_with_recorded_model_provenance():
-    source = native_source()
+def test_native_assistant_prose_is_harness_with_recorded_model_provenance(
+    copilot_replay,
+):
+    source = native_source(copilot_replay.main)
     session = copilot.interpret_source(source)
     messages = {}
     for message in session["events"]:
@@ -408,8 +416,10 @@ def test_native_assistant_prose_is_harness_with_recorded_model_provenance():
     assert checked, "Missing native model-response evidence"
 
 
-def test_selected_native_capture_has_no_unresolved_nonempty_message_text():
-    session = copilot.interpret_source(native_source())
+def test_selected_native_capture_has_no_unresolved_nonempty_message_text(
+    copilot_replay,
+):
+    session = copilot.interpret_source(native_source(copilot_replay.main))
     _assert_resolved_message_text(session)
 
 
@@ -446,8 +456,8 @@ def test_capture_authorship_gate_rejects_unlinked_transformed_text():
         _assert_resolved_message_text(session)
 
 
-def test_native_user_shell_output_is_a_candidate_action_outcome():
-    source = native_source()
+def test_native_user_shell_output_is_a_candidate_action_outcome(copilot_replay):
+    source = native_source(copilot_replay.main)
     requests = []
     completions = {}
     for record in source.state_records:
@@ -862,8 +872,8 @@ def test_explicit_non_user_completion_does_not_inherit_candidate_activity():
     ]
 
 
-def test_native_capture_flags_new_unsupported_tools():
-    session = copilot.interpret_source(native_source())
+def test_native_capture_flags_new_unsupported_tools(copilot_replay):
+    session = copilot.interpret_source(native_source(copilot_replay.main))
     _assert_supported_capture_tools(session)
 
 

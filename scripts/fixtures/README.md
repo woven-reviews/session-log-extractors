@@ -364,8 +364,9 @@ No capture proves every native variant or unsupported workflow.
 Use the [capture skill](../../.agents/skills/capture-native-session/SKILL.md)
 for explicitly authorized paid capture, outside tests and CI. The scripted
 headless generators and fake-CLI tests have been retired. Ordinary tests use
-committed evidence and controlled boundaries. Approved whole-output baselines
-and an automated fresh-capture drift workflow are unfinished.
+committed evidence and controlled boundaries. Use the [offline replay guide](replay.md)
+to run the native checks against a sanitized candidate bundle. Approved whole-output
+baselines and the automated fresh-capture drift workflow are unfinished.
 
 Select native evidence by tool names, structured properties, prepared assets,
 and operator markers, then associate selected records through recorded IDs.
