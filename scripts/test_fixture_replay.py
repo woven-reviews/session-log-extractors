@@ -234,6 +234,25 @@ def test_childless_bundle_runs_main_and_fixed_checks(harness, tmp_path):
     assert "child" in result.stdout.lower()
 
 
+def test_claude_child_check_requires_recorded_agent_type(tmp_path):
+    root, manifest = _copy_bundle(tmp_path, "claude")
+    child = claude_fixture.CHILD_TRANSCRIPT.relative_to(claude_fixture.ROOT)
+    metadata = child.with_suffix(".meta.json")
+    (root / metadata).unlink()
+    manifest["sidecars"].remove({"path": str(metadata)})
+    _write_manifest(root, manifest)
+    main, child_check, _ = _CHECKS["claude"]
+
+    result = _pytest(
+        "claude", f"scripts/{main}", f"scripts/{child_check}", override=root
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "1 failed, 1 passed" in result.stdout
+    assert f"FAILED scripts/{child_check}" in result.stdout
+    assert "Capture lacks Claude child metadata" in result.stdout
+
+
 @pytest.mark.parametrize("harness", ["claude", "codex", "copilot"])
 def test_main_identity_must_be_recorded(harness, tmp_path):
     root, manifest = _copy_bundle(tmp_path, harness)

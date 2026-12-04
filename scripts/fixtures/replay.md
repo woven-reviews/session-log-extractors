@@ -59,8 +59,8 @@ Use `claude`, `codex`, or `copilot` for the harness. Each CLI keeps its
 native layout and relationships:
 
 - **Claude Code** puts child transcripts under the main transcript's
-  `<stem>/subagents/` directory. They carry the main log's `sessionId`. Keep
-  the adjacent `.meta.json` when present.
+  `<stem>/subagents/` directory. They carry the main log's `sessionId`. The
+  child-summary check uses the adjacent `.meta.json` to verify the agent type.
 - **Codex** records the parent ID in the child's rollout and the child ID in
   the parent's subagent activity.
 - **GitHub Copilot CLI** writes the main log to

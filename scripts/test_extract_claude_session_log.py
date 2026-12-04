@@ -1416,9 +1416,9 @@ def test_native_subagent_summary_retains_evidence_without_guessing_ownership(
     assert isinstance(sub["result"], str)
     assert sub["result"].strip()
     meta_path = child.with_suffix(".meta.json")
-    if meta_path.is_file():
-        meta = json.loads(meta_path.read_text())
-        assert sub["agent_type"] == meta["agentType"]
+    assert meta_path.is_file(), "Capture lacks Claude child metadata"
+    meta = json.loads(meta_path.read_text())
+    assert sub["agent_type"] == meta["agentType"]
     task_entries = []
     for entry in load_entries(child):
         if entry.get("type") != claude_protocol.USER_RECORD:
