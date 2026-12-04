@@ -4,17 +4,24 @@ import json
 from pathlib import Path
 
 import pytest
-from claude_fixture import TRANSCRIPT as CLAUDE_TRANSCRIPT
-from codex_fixture import TRANSCRIPT as CODEX_TRANSCRIPT
+from claude_fixture import (
+    committed_transcript as claude_committed_transcript,
+)
+from codex_fixture import (
+    committed_transcript as codex_committed_transcript,
+)
 
 from session_log_extractors.jsonl_sources import load_jsonl_objects as load_entries
 from session_log_extractors.jsonl_sources import load_records
 
 
-@pytest.mark.parametrize("transcript", [CLAUDE_TRANSCRIPT, CODEX_TRANSCRIPT])
+@pytest.mark.parametrize(
+    "find_transcript", [claude_committed_transcript, codex_committed_transcript]
+)
 def test_load_records_preserves_native_objects_around_malformed_lines(
-    transcript, tmp_path, capsys
+    find_transcript, tmp_path, capsys
 ):
+    transcript = find_transcript()
     path = tmp_path / "truncated.jsonl"
     native_lines = transcript.read_text().splitlines()
     first_record = json.loads(native_lines[0])
@@ -150,7 +157,7 @@ def test_transcript_preserves_objects_and_line_numbers(tmp_path, capsys):
 
 def test_load_entries_skips_malformed_lines_with_warning(tmp_path, capsys):
     # Keep two captured records; add corruption which a completed capture cannot supply.
-    recorded_lines = CLAUDE_TRANSCRIPT.read_text().splitlines()[:2]
+    recorded_lines = claude_committed_transcript().read_text().splitlines()[:2]
     expected_records = []
     for line in recorded_lines:
         expected_records.append(json.loads(line))

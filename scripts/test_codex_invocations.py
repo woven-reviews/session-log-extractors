@@ -3,7 +3,9 @@
 from copy import deepcopy
 
 import pytest
-from codex_fixture import TRANSCRIPT
+from codex_fixture import (
+    committed_transcript,
+)
 
 from session_log_extractors import codex_protocol
 from session_log_extractors.codex_sources import CodexSource, load_entries
@@ -32,7 +34,7 @@ def _user(text, *, turn_id=None, selected=False):
 
 
 def _export(entries, limit=0):
-    session = interpret_source(CodexSource(TRANSCRIPT, entries))
+    session = interpret_source(CodexSource(committed_transcript(), entries))
     assert session is not None
     before = deepcopy(session)
     envelope = export_session(session, limit)

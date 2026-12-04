@@ -14,7 +14,9 @@ bundle per harness and keep the pytest exit status and output for each run.
 Append `--collect-only -q` to list the current replay node IDs for a harness.
 Tests opt in by requesting its replay fixture. Historical recordings, sanitizer
 checks, and deliberately controlled inputs keep their committed fixture paths
-when run in the same pytest invocation.
+when run in the same pytest invocation. Each committed baseline selects a
+version directory. Tests discover its main log and related child files during
+execution from the native layout and recorded identities.
 
 ## Bundle layout and manifest
 

@@ -7,9 +7,15 @@ import os
 import subprocess
 
 import pytest
-from claude_fixture import TRANSCRIPT as CLAUDE_TRANSCRIPT
-from codex_fixture import TRANSCRIPT as CODEX_TRANSCRIPT
-from copilot_fixture import TRANSCRIPT as COPILOT_TRANSCRIPT
+from claude_fixture import (
+    committed_transcript as claude_committed_transcript,
+)
+from codex_fixture import (
+    committed_transcript as codex_committed_transcript,
+)
+from copilot_fixture import (
+    committed_transcript as copilot_committed_transcript,
+)
 
 from session_log_extractors import codex_sources, copilot_sources
 from session_log_extractors import extract_claude_session_log as claude
@@ -87,9 +93,9 @@ def copy_native_session(home, harness, session_id, cwd, order=1):
     later tests change resume alone to check precedence.
     """
     native = {
-        "claude": CLAUDE_TRANSCRIPT,
-        "codex": CODEX_TRANSCRIPT,
-        "copilot": COPILOT_TRANSCRIPT,
+        "claude": claude_committed_transcript(),
+        "codex": codex_committed_transcript(),
+        "copilot": copilot_committed_transcript(),
     }[harness]
     store = session_store_root(home, harness)
     if harness == "copilot":

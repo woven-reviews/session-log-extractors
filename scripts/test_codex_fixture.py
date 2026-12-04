@@ -7,14 +7,16 @@ from copy import deepcopy
 
 import pytest
 from codex_fixture import (
-    CHILD_TRANSCRIPT,
-    TRANSCRIPT,
+    ROOT,
+    committed_child,
+    committed_session_id,
+    committed_transcript,
     human_message,
     question_interaction,
 )
 from fixture_replay import BundleError, replay_bundle
 
-from session_log_extractors import codex_protocol, codex_sources
+from session_log_extractors import codex_protocol
 from session_log_extractors import extract_codex_session_log as codex
 from session_log_extractors.session_log_envelope import export_session
 
@@ -37,8 +39,8 @@ def test_rollout_selection_uses_native_relationships(tmp_path, change, message):
     parent = native / "z-renamed.jsonl"
     child = native / "a-renamed.jsonl"
     _write_rollout_manifest(tmp_path, parent, child)
-    shutil.copyfile(TRANSCRIPT, parent)
-    shutil.copyfile(CHILD_TRANSCRIPT, child)
+    shutil.copyfile(committed_transcript(), parent)
+    shutil.copyfile(committed_child(), child)
     if change == "missing parent":
         parent.unlink()
     elif change == "missing child":
@@ -71,10 +73,10 @@ def _write_rollout_manifest(root, parent, child):
     manifest = {
         "schema_version": 1,
         "harness": "codex",
-        "cli_version": TRANSCRIPT.parent.parent.name,
+        "cli_version": ROOT.name,
         "run_id": "controlled-rollout-selection",
         "main": {
-            "session_id": codex_sources.session_id_from_file(TRANSCRIPT),
+            "session_id": committed_session_id(),
             "path": str(parent.relative_to(root)),
         },
         "sidecars": [
@@ -419,7 +421,7 @@ def test_native_cli_stdout_and_file_agree(codex_replay, tmp_path, capsys):
 
 
 def test_native_question_selection_tolerates_rewording_questions_labels_and_answers():
-    source = codex.read_source(TRANSCRIPT)
+    source = codex.read_source(committed_transcript())
     user, request, result = question_interaction()
     source.entries = [user, request, result]
     arguments = json.loads(request["payload"]["arguments"])
@@ -522,7 +524,7 @@ def test_native_cancellations_and_settings_refusal_remain_distinct(codex_replay)
 
 
 def test_recorded_human_provenance_preserves_outer_whitespace():
-    source = codex.read_source(TRANSCRIPT)
+    source = codex.read_source(committed_transcript())
     user = human_message(source.entries)
     # A controlled whitespace boundary on an otherwise native human record.
     text = " \n<bash-stdout>literal café</bash-stdout>\n "
@@ -537,7 +539,7 @@ def test_recorded_human_provenance_preserves_outer_whitespace():
     [codex_protocol.SELECTED_SKILL_INSTRUCTIONS, codex_protocol.USER_SHELL_COMMAND],
 )
 def test_legacy_event_view_preserves_recorded_native_user_semantics(kind):
-    source = codex.read_source(TRANSCRIPT)
+    source = codex.read_source(committed_transcript())
     for entry in source.entries:
         metadata = entry["payload"].get(
             "internal_chat_message_metadata_passthrough", {}

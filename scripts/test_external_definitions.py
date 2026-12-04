@@ -4,8 +4,13 @@ import json
 from pathlib import Path
 
 import pytest
-from claude_fixture import TRANSCRIPT, workspace_command
-from codex_fixture import TRANSCRIPT as CODEX_TRANSCRIPT
+from claude_fixture import (
+    committed_transcript,
+    workspace_command,
+)
+from codex_fixture import (
+    committed_transcript as codex_committed_transcript,
+)
 from copilot_fixture import native_source
 
 from session_log_extractors import extract_claude_session_log as claude
@@ -14,7 +19,7 @@ from session_log_extractors import extract_copilot_session_log as copilot
 
 
 def test_codex_invocations_do_not_load_definitions(monkeypatch):
-    source = codex.read_source(CODEX_TRANSCRIPT)
+    source = codex.read_source(codex_committed_transcript())
 
     def forbidden(*args, **kwargs):
         pytest.fail("Extraction must not read external definitions")
@@ -75,7 +80,7 @@ def _native_skill_paths(entries, project):
 def test_local_definitions_are_not_read_or_added_to_the_envelope(tmp_path, monkeypatch):
     project = (tmp_path / "project").resolve()
     project.mkdir()
-    source = claude.read_source(TRANSCRIPT)
+    source = claude.read_source(committed_transcript())
     _, command, _ = workspace_command(source.entries)
     skills = _native_skill_paths(source.entries, project)
     definitions = {}
@@ -104,7 +109,7 @@ def test_local_definitions_are_not_read_or_added_to_the_envelope(tmp_path, monke
         if event.get("command"):
             commands.append(event["command"])
     assert command in commands
-    envelope = claude.extract_transcript(TRANSCRIPT)
+    envelope = claude.extract_transcript(committed_transcript())
     assert envelope is not None
     output = json.dumps(envelope)
     for marker in definitions.values():

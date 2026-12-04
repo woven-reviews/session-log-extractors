@@ -5,6 +5,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -15,17 +16,11 @@ from session_log_extractors import extract_copilot_session_log as copilot
 from session_log_extractors.extract_claude_session_log import encode_project_path
 from session_log_extractors.session_log_envelope import raw_filename
 
-ROOT = (
-    Path(__file__).resolve().parents[1] / "scripts" / "fixtures" / "claude" / "2.1.312"
-)
-(TRANSCRIPT,) = (ROOT / "native").glob("*.jsonl")
-CODEX_TRANSCRIPT = runpy.run_path(str(ROOT.parent.parent.parent / "codex_fixture.py"))[
-    "TRANSCRIPT"
-]
-COPILOT_ROOT = ROOT.parent.parent / "copilot" / "1.0.104-3"
-(COPILOT_TRANSCRIPT,) = (COPILOT_ROOT / "native/session-state").glob("*/events.jsonl")
-COPILOT_ID = COPILOT_TRANSCRIPT.parent.name
-COPILOT_DB = COPILOT_ROOT / "native/session-store.db"
+
+@cache
+def _committed_fixture(harness):
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    return runpy.run_path(str(scripts / f"{harness}_fixture.py"))
 
 
 def test_package_imports():
@@ -56,29 +51,23 @@ def test_help_uses_call_time_output_root(harness, tmp_path, monkeypatch, capsys)
     assert str(tmp_path / "explicit") in captured.out
 
 
-@pytest.mark.parametrize(
-    ("harness", "arguments"),
-    [
-        ("claude", ["--transcript", str(TRANSCRIPT)]),
-        ("codex", ["--transcript", str(CODEX_TRANSCRIPT)]),
-        (
-            "copilot",
-            [
-                COPILOT_ID,
-            ],
-        ),
-    ],
-)
-def test_script_exports_fixture_json(harness, arguments, tmp_path):
+@pytest.mark.parametrize("harness", ["claude", "codex", "copilot"])
+def test_script_exports_fixture_json(harness, tmp_path):
     root = Path(__file__).resolve().parents[1]
     output = tmp_path / "session.json"
     environment = dict(os.environ)
+    fixture = _committed_fixture(harness)
+    transcript = fixture["committed_transcript"]()
     if harness == "copilot":
+        session_id = fixture["committed_session_id"]()
         home = tmp_path / "home"
-        state = home / ".copilot/session-state" / COPILOT_ID
+        state = home / ".copilot/session-state" / session_id
         state.mkdir(parents=True)
-        shutil.copyfile(COPILOT_TRANSCRIPT, state / "events.jsonl")
+        shutil.copyfile(transcript, state / "events.jsonl")
         environment["HOME"] = str(home)
+        arguments = [session_id]
+    else:
+        arguments = ["--transcript", str(transcript)]
     subprocess.run(
         [
             sys.executable,
@@ -118,7 +107,8 @@ def test_claude_checkout_defaults(subdirectory, selection, tmp_path):
     project.mkdir(parents=True)
     transcript = project / "session.jsonl"
     records = []
-    for line in TRANSCRIPT.read_text().splitlines():
+    original = _committed_fixture("claude")["committed_transcript"]()
+    for line in original.read_text().splitlines():
         record = json.loads(line)
         if "cwd" in record:
             record["cwd"] = str(checkout)
@@ -180,12 +170,14 @@ def test_copilot_checkout_defaults(subdirectory, selection, tmp_path):
     home = tmp_path / "home"
     copilot_home = home / ".copilot"
     copilot_home.mkdir(parents=True)
-    session_id = COPILOT_ID
+    fixture = _committed_fixture("copilot")
+    session_id = fixture["committed_session_id"]()
     state = copilot_home / "session-state" / session_id
     state.mkdir(parents=True)
     records = []
     # Change only recorded start cwd to the disposable checkout.
-    for line in COPILOT_TRANSCRIPT.read_text().splitlines():
+    original = fixture["committed_transcript"]()
+    for line in original.read_text().splitlines():
         record = json.loads(line)
         if record["type"] == "session.start":
             record["data"]["context"]["cwd"] = str(checkout)
@@ -315,7 +307,8 @@ def test_codex_checkout_paths(subdirectory, selection, destination, tmp_path):
 def _copy_codex_capture(destination, checkout):
     rows = []
     expected_text = None
-    for line in CODEX_TRANSCRIPT.read_text().splitlines():
+    original = _committed_fixture("codex")["committed_transcript"]()
+    for line in original.read_text().splitlines():
         row = json.loads(line)
         payload = row["payload"]
         if row["type"] == "session_meta":

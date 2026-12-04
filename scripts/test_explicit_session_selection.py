@@ -7,10 +7,19 @@ import sys
 from pathlib import Path
 
 import pytest
-from claude_fixture import TRANSCRIPT as CLAUDE_TRANSCRIPT
-from codex_fixture import CHILD_TRANSCRIPT as CODEX_CHILD
-from codex_fixture import TRANSCRIPT as CODEX_TRANSCRIPT
-from copilot_fixture import TRANSCRIPT as COPILOT_TRANSCRIPT
+from claude_fixture import committed_session_id
+from claude_fixture import (
+    committed_transcript as claude_committed_transcript,
+)
+from codex_fixture import (
+    committed_child as codex_child,
+)
+from codex_fixture import (
+    committed_transcript as codex_committed_transcript,
+)
+from copilot_fixture import (
+    committed_transcript as copilot_committed_transcript,
+)
 
 from session_log_extractors import codex_sources, copilot_sources
 from session_log_extractors import extract_claude_session_log as claude
@@ -26,9 +35,9 @@ def harness(request):
 def _transcript_copy(harness, path, session_id):
     """Change only recorded identity in the complete native transcript."""
     native = {
-        "claude": CLAUDE_TRANSCRIPT,
-        "codex": CODEX_TRANSCRIPT,
-        "copilot": COPILOT_TRANSCRIPT,
+        "claude": claude_committed_transcript(),
+        "codex": codex_committed_transcript(),
+        "copilot": copilot_committed_transcript(),
     }[harness]
     records = []
     for line in native.read_text().splitlines():
@@ -187,10 +196,12 @@ def test_duplicate_exact_ids_remain_ambiguous(tmp_path, harness):
 
 
 def test_claude_parent_selection_excludes_child_sidecars(tmp_path):
-    parent = tmp_path / CLAUDE_TRANSCRIPT.name
-    shutil.copyfile(CLAUDE_TRANSCRIPT, parent)
-    shutil.copytree(CLAUDE_TRANSCRIPT.with_suffix(""), parent.with_suffix(""))
-    selected = claude.select_transcript(CLAUDE_TRANSCRIPT.stem, None, str(tmp_path))
+    parent = tmp_path / claude_committed_transcript().name
+    shutil.copyfile(claude_committed_transcript(), parent)
+    shutil.copytree(
+        claude_committed_transcript().with_suffix(""), parent.with_suffix("")
+    )
+    selected = claude.select_transcript(committed_session_id(), None, str(tmp_path))
     assert selected == parent
 
 
@@ -245,11 +256,11 @@ def test_idless_transcript_requires_explicit_file(tmp_path, harness):
 def test_codex_parent_and_child_selection_uses_owned_metadata(tmp_path):
     parent = tmp_path / "parent.jsonl"
     child = tmp_path / "child.jsonl"
-    shutil.copyfile(CODEX_TRANSCRIPT, parent)
-    shutil.copyfile(CODEX_CHILD, child)
+    shutil.copyfile(codex_committed_transcript(), parent)
+    shutil.copyfile(codex_child(), child)
     # Native session_meta headers directly supply each recorded identity.
-    parent_header = json.loads(CODEX_TRANSCRIPT.read_text().splitlines()[0])
-    child_header = json.loads(CODEX_CHILD.read_text().splitlines()[0])
+    parent_header = json.loads(codex_committed_transcript().read_text().splitlines()[0])
+    child_header = json.loads(codex_child().read_text().splitlines()[0])
     parent_id = parent_header["payload"]["id"]
     child_id = child_header["payload"]["id"]
     assert parent_id and child_id and parent_id != child_id
@@ -278,7 +289,7 @@ def test_codex_inherited_metadata_requires_complete_ownership_evidence(
     tmp_path, target, field, value
 ):
     entries = []
-    for line in CODEX_CHILD.read_text().splitlines():
+    for line in codex_child().read_text().splitlines():
         entries.append(json.loads(line))
     header = entries[0]
     assert header["type"] == "session_meta"

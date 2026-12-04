@@ -3,7 +3,9 @@
 from copy import deepcopy
 
 import pytest
-from claude_fixture import TRANSCRIPT
+from claude_fixture import (
+    committed_transcript,
+)
 
 from session_log_extractors import claude_protocol
 from session_log_extractors.claude_sources import read_source
@@ -11,7 +13,7 @@ from session_log_extractors.tool_inputs.claude import input_schema
 
 
 def _recorded_tool_calls(tool_name):
-    source = read_source(TRANSCRIPT)
+    source = read_source(committed_transcript())
     calls = []
     for entry in source.entries:
         for block in entry.get("message", {}).get("content", []):

@@ -5,7 +5,11 @@ import json
 from pathlib import Path
 
 import pytest
-from codex_fixture import ASSETS, TRANSCRIPT, image_message
+from codex_fixture import (
+    ASSETS,
+    committed_transcript,
+    image_message,
+)
 from repository_fixture import init_checkout
 
 from session_log_extractors import codex_protocol
@@ -14,7 +18,7 @@ from session_log_extractors import extract_codex_session_log as codex
 
 
 def test_loaded_source_interprets_without_filesystem(monkeypatch):
-    path = TRANSCRIPT
+    path = committed_transcript()
     expected = codex.extract_transcript(path)
     source = codex.read_source(path)
 
@@ -30,7 +34,7 @@ def test_loaded_source_interprets_without_filesystem(monkeypatch):
 
 
 def test_supplied_path_images_are_portable(monkeypatch):
-    entries = sources.load_entries(TRANSCRIPT)
+    entries = sources.load_entries(committed_transcript())
     # Replace the captured inline image with supplied local/missing assets.
     user = image_message(entries)
     entries = [user]
@@ -71,7 +75,7 @@ def test_supplied_path_images_are_portable(monkeypatch):
 @pytest.mark.parametrize("line", [50, 51, 80, 81])
 def test_metadata_uses_physical_line_limits(line, tmp_path):
     path = tmp_path / "rollout.jsonl"
-    record = TRANSCRIPT.read_text().splitlines()[0]
+    record = committed_transcript().read_text().splitlines()[0]
     path.write_text("\n" * (line - 1) + record + "\n")
     source = codex.read_source(path)
     recorded_id = sources.session_id_from_file(path)
@@ -84,7 +88,7 @@ def test_metadata_uses_physical_line_limits(line, tmp_path):
 
 def test_source_reads_transcript_only_once(tmp_path, monkeypatch):
     path = tmp_path / "capture.jsonl"
-    path.write_bytes(TRANSCRIPT.read_bytes())
+    path.write_bytes(committed_transcript().read_bytes())
     original = Path.open
     reads = []
 
@@ -148,11 +152,11 @@ def test_reader_uses_first_id_and_first_valid_cwd(tmp_path):
 
 def test_reader_preserves_diagnostics_and_source_order(tmp_path, capsys):
     path = tmp_path / "broken.jsonl"
-    lines = TRANSCRIPT.read_text().splitlines()
+    lines = committed_transcript().read_text().splitlines()
     # Insert malformed/non-record lines around native records, without reordering.
     path.write_text("\n".join(["bad", "", "null", lines[0], "bad"] + lines[1:]))
     source = sources.read_source(path)
-    expected_entries = sources.load_entries(TRANSCRIPT)
+    expected_entries = sources.load_entries(committed_transcript())
     assert source.entries == expected_entries
     captured = capsys.readouterr()
     assert captured.err == (
@@ -179,7 +183,7 @@ def test_reader_propagates_transcript_failures(tmp_path, monkeypatch):
     "record_type", [codex_protocol.EVENT_MSG, codex_protocol.RESPONSE_ITEM]
 )
 def test_reader_loads_native_path_images(record_type, tmp_path, monkeypatch):
-    entries = sources.load_entries(TRANSCRIPT)
+    entries = sources.load_entries(committed_transcript())
     image = tmp_path / "snapshot.png"
     image.write_bytes((ASSETS / "red.png").read_bytes())
     missing = tmp_path / "missing.png"
@@ -232,7 +236,7 @@ def test_cli_reuses_loaded_metadata_for_output_names(batch, tmp_path, monkeypatc
     init_checkout(tmp_path)
     monkeypatch.chdir(tmp_path)
     path = tmp_path / "capture.jsonl"
-    path.write_bytes(TRANSCRIPT.read_bytes())
+    path.write_bytes(committed_transcript().read_bytes())
     original = Path.open
     reads = []
 

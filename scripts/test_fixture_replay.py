@@ -44,13 +44,8 @@ def _copy_bundle(parent, harness):
     committed = _COMMITTED[harness]
     root = parent / harness
     shutil.copytree(committed.ROOT, root)
-    main_path = committed.TRANSCRIPT.relative_to(committed.ROOT)
-    if harness == "claude":
-        session_id = main_path.stem
-    elif harness == "codex":
-        session_id = codex_sources.session_id_from_file(committed.TRANSCRIPT)
-    else:
-        session_id = committed.SESSION_ID
+    main_path = committed.committed_transcript().relative_to(committed.ROOT)
+    session_id = committed.committed_session_id()
     sidecars = []
     for path in sorted((root / "native").rglob("*")):
         if path.is_file() and path != root / main_path:
@@ -66,6 +61,57 @@ def _copy_bundle(parent, harness):
     _write_manifest(root, manifest)
     (root / "coverage.json").write_text("[]", encoding="utf-8")
     return root, manifest
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "copilot"])
+def test_committed_replay_discovers_new_native_filenames(
+    harness, tmp_path, monkeypatch
+):
+    root, manifest = _copy_bundle(tmp_path, harness)
+    (root / "manifest.json").unlink()
+    committed = _COMMITTED[harness]
+    child = None
+    if harness != "copilot":
+        child = root / committed.committed_child().relative_to(committed.ROOT)
+    monkeypatch.setattr(committed, "ROOT", root)
+    monkeypatch.delenv(f"SLE_FIXTURE_ROOT_{harness.upper()}", raising=False)
+    main = root / manifest["main"]["path"]
+    session_id = manifest["main"]["session_id"]
+    renamed_main, renamed_children, expected_id = _rename_recording(
+        harness, main, session_id, child
+    )
+
+    selected = selected_bundle(harness)
+
+    assert selected.main == renamed_main
+    assert selected.children == renamed_children
+    assert selected.session_id == expected_id
+
+
+def _rename_recording(harness, main, session_id, child):
+    # Keep the native layout when changing the filenames and session directory.
+    if harness == "copilot":
+        renamed_session = "replacement-session-id"
+        events = main.read_text().replace(session_id, renamed_session)
+        directory = main.parent.rename(main.parent.with_name(renamed_session))
+        renamed_main = directory / "events.jsonl"
+        renamed_main.write_text(events)
+        return renamed_main, (), renamed_session
+
+    assert child is not None
+    renamed_main = main.rename(main.with_name("replacement-main.jsonl"))
+    if harness == "claude":
+        previous_directory = main.with_suffix("")
+        directory = previous_directory.rename(renamed_main.with_suffix(""))
+        child = directory / child.relative_to(previous_directory)
+        renamed_child = child.with_name("agent-replacement.jsonl")
+        metadata = child.with_suffix(".meta.json")
+        if metadata.is_file():
+            metadata.rename(renamed_child.with_suffix(".meta.json"))
+    else:
+        renamed_child = child.with_name("replacement-child.jsonl")
+    child.rename(renamed_child)
+    return renamed_main, (renamed_child,), session_id
 
 
 def _write_manifest(root, manifest):
@@ -156,7 +202,7 @@ def test_override_loads_manifest_main_assets_and_related_children(
     if harness == "copilot":
         assert selected.children == ()
     else:
-        original_child = committed.CHILD_TRANSCRIPT.relative_to(committed.ROOT)
+        original_child = committed.committed_child().relative_to(committed.ROOT)
         assert selected.require_child() == root / original_child
 
 
@@ -294,7 +340,7 @@ def test_bad_override_never_falls_back_and_fixed_checks_still_pass(override):
 def test_unrelated_child_is_not_selected(harness, tmp_path):
     root, manifest = _copy_bundle(tmp_path, harness)
     committed = _COMMITTED[harness]
-    child = root / committed.CHILD_TRANSCRIPT.relative_to(committed.ROOT)
+    child = root / committed.committed_child().relative_to(committed.ROOT)
     rows = []
     for line in child.read_text().splitlines():
         row = json.loads(line)
@@ -338,7 +384,7 @@ def test_copilot_manifest_requires_native_session_state_layout(tmp_path):
 
 def test_codex_child_id_must_appear_in_parent_activity(tmp_path):
     root, manifest = _copy_bundle(tmp_path, "codex")
-    child_path = codex_fixture.CHILD_TRANSCRIPT.relative_to(codex_fixture.ROOT)
+    child_path = codex_fixture.committed_child().relative_to(codex_fixture.ROOT)
     child = root / child_path
     lines = child.read_text().splitlines()
     header = json.loads(lines[0])
@@ -354,7 +400,7 @@ def test_codex_child_id_must_appear_in_parent_activity(tmp_path):
 
 def test_codex_main_cannot_be_an_owned_child(tmp_path):
     root, manifest = _copy_bundle(tmp_path, "codex")
-    child = codex_fixture.CHILD_TRANSCRIPT.relative_to(codex_fixture.ROOT)
+    child = codex_fixture.committed_child().relative_to(codex_fixture.ROOT)
     manifest["main"] = {
         "path": str(child),
         "session_id": codex_sources.session_id_from_file(root / child),

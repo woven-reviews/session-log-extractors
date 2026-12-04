@@ -9,8 +9,7 @@ import claude_fixture
 import codex_fixture
 import copilot_fixture
 
-from session_log_extractors import claude_sources, codex_sources, copilot_sources
-from session_log_extractors.codex_rollouts import CodexRolloutKind
+from session_log_extractors import codex_sources, copilot_sources
 from session_log_extractors.json_types import JsonValue, parse_json
 
 _Harness = Literal["claude", "codex", "copilot"]
@@ -103,15 +102,6 @@ def _sidecar_paths(root: Path, sidecars: JsonValue) -> list[Path]:
     return paths
 
 
-def _claude_ids(path: Path) -> set[str]:
-    identities = set()
-    for entry in claude_sources.load_entries(path):
-        value = entry.get("sessionId")
-        if isinstance(value, str) and value:
-            identities.add(value)
-    return identities
-
-
 def _check_recorded_id(matches: bool) -> None:
     if not matches:
         raise ValueError(
@@ -122,18 +112,11 @@ def _check_recorded_id(matches: bool) -> None:
 def _claude_children(
     root: Path, main: Path, session_id: str, sidecars: list[Path]
 ) -> tuple[Path, ...]:
-    _check_recorded_id(_claude_ids(main) == {session_id})
-    directory = main.with_suffix("") / "subagents"
-    children = []
-    for path in sidecars:
-        if path.parent != directory or path.suffix != ".jsonl":
-            continue
-        if _claude_ids(path) == {session_id}:
-            _safe_location(
-                root, path.with_suffix(".meta.json"), "Claude child metadata"
-            )
-            children.append(path)
-    return tuple(children)
+    _check_recorded_id(claude_fixture.recorded_session_ids(main) == {session_id})
+    children = claude_fixture.related_children(main, session_id, sidecars)
+    for path in children:
+        _safe_location(root, path.with_suffix(".meta.json"), "Claude child metadata")
+    return children
 
 
 def _codex_children(
@@ -141,20 +124,9 @@ def _codex_children(
 ) -> tuple[Path, ...]:
     parent = codex_sources.read_source(main)
     _check_recorded_id(parent.session_id == session_id)
-    if (
-        parent.rollout.kind != CodexRolloutKind.ORDINARY
-        or parent.parent_session_id is not None
-    ):
+    if not codex_fixture.is_parent_rollout(parent):
         raise ValueError("main.path must identify a parent rollout")
-    child_ids = codex_fixture.recorded_child_ids(parent.entries)
-    children = []
-    for path in sidecars:
-        if path == main or path.suffix != ".jsonl":
-            continue
-        child = codex_sources.read_source(path)
-        if child.parent_session_id == session_id and child.session_id in child_ids:
-            children.append(path)
-    return tuple(children)
+    return codex_fixture.related_children(parent, sidecars)
 
 
 def _check_copilot_identity(root: Path, main: Path, session_id: str) -> None:
@@ -209,28 +181,19 @@ def selected_bundle(harness: _Harness) -> ReplayBundle:
 
 
 def _committed_bundle(harness: _Harness) -> ReplayBundle:
-    if harness == "claude":
+    if harness == "copilot":
         return ReplayBundle(
             harness,
-            claude_fixture.ROOT,
-            claude_fixture.TRANSCRIPT,
-            claude_fixture.TRANSCRIPT.stem,
-            (claude_fixture.CHILD_TRANSCRIPT,),
+            copilot_fixture.ROOT,
+            copilot_fixture.committed_transcript(copilot_fixture.ROOT),
+            copilot_fixture.committed_session_id(copilot_fixture.ROOT),
+            (),
         )
-    if harness == "codex":
-        session_id = codex_sources.session_id_from_file(codex_fixture.TRANSCRIPT)
-        assert session_id, "Committed Codex capture lacks a recorded session ID"
-        return ReplayBundle(
-            harness,
-            codex_fixture.ROOT,
-            codex_fixture.TRANSCRIPT,
-            session_id,
-            (codex_fixture.CHILD_TRANSCRIPT,),
-        )
+    fixture = claude_fixture if harness == "claude" else codex_fixture
     return ReplayBundle(
         harness,
-        copilot_fixture.ROOT,
-        copilot_fixture.TRANSCRIPT,
-        copilot_fixture.SESSION_ID,
-        (),
+        fixture.ROOT,
+        fixture.committed_transcript(fixture.ROOT),
+        fixture.committed_session_id(fixture.ROOT),
+        fixture.committed_children(fixture.ROOT),
     )

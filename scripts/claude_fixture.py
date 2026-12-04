@@ -1,15 +1,63 @@
 """Offline Claude fixture paths shared by tests; capture uses the agent workflow."""
 
 import re
+from functools import cache
 from pathlib import Path
 
+from session_log_extractors.claude_sources import load_entries
+
 ROOT = Path(__file__).parent / "fixtures" / "claude" / "2.1.312"
-NATIVE = ROOT / "native"
-TRANSCRIPT = NATIVE / "65036844-09ed-4e91-8ed7-8636dfd163db.jsonl"
-CHILD_TRANSCRIPT = (
-    TRANSCRIPT.with_suffix("") / "subagents" / "agent-a2923ceb80fc3e3ac.jsonl"
-)
 ASSETS = ROOT / "assets"
+
+
+@cache
+def committed_transcript(root: Path = ROOT) -> Path:
+    """Find the committed capture's main file in its native directory."""
+    (transcript,) = (root / "native").glob("*.jsonl")
+    return transcript
+
+
+def recorded_session_ids(path: Path) -> set[str]:
+    identities = set()
+    for entry in load_entries(path):
+        value = entry.get("sessionId")
+        if isinstance(value, str) and value:
+            identities.add(value)
+    return identities
+
+
+@cache
+def committed_session_id(root: Path = ROOT) -> str:
+    (session_id,) = recorded_session_ids(committed_transcript(root))
+    return session_id
+
+
+def subagents_directory(main: Path) -> Path:
+    return main.with_suffix("") / "subagents"
+
+
+def related_children(
+    main: Path, session_id: str, paths: list[Path]
+) -> tuple[Path, ...]:
+    directory = subagents_directory(main)
+    children = []
+    for path in paths:
+        if path.parent == directory and path.suffix == ".jsonl":
+            if recorded_session_ids(path) == {session_id}:
+                children.append(path)
+    return tuple(children)
+
+
+@cache
+def committed_children(root: Path = ROOT) -> tuple[Path, ...]:
+    main = committed_transcript(root)
+    paths = sorted(subagents_directory(main).glob("*.jsonl"))
+    return related_children(main, committed_session_id(root), paths)
+
+
+def committed_child() -> Path:
+    (child,) = committed_children()
+    return child
 
 
 def workspace_command(entries):

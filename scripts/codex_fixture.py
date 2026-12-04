@@ -1,22 +1,68 @@
 """Offline Codex fixture selection and native-record helpers for tests."""
 
+from functools import cache
 from pathlib import Path
 
-from session_log_extractors import codex_protocol
-from session_log_extractors.codex_sources import load_entries
+from session_log_extractors import codex_protocol, codex_sources
+from session_log_extractors.codex_rollouts import CodexRolloutKind
+from session_log_extractors.codex_sources import CodexSource, load_entries
 
 ROOT = Path(__file__).parent / "fixtures" / "codex" / "0.166.0"
 ASSETS = ROOT / "assets"
 
 
-TRANSCRIPT = (
-    ROOT
-    / "native/rollout-2026-10-30T15-49-18-01a18e5c-0900-7111-91f6-195916aa5e3c.jsonl"
-)
-CHILD_TRANSCRIPT = (
-    ROOT
-    / "native/rollout-2026-10-30T15-53-14-01a18e5f-a3ec-7360-a6f5-c31e4e8ebb77.jsonl"
-)
+def is_parent_rollout(source: CodexSource) -> bool:
+    return (
+        source.rollout.kind == CodexRolloutKind.ORDINARY
+        and source.parent_session_id is None
+    )
+
+
+def related_children(parent: CodexSource, paths: list[Path]) -> tuple[Path, ...]:
+    child_ids = recorded_child_ids(parent.entries)
+    children = []
+    for path in paths:
+        if path == parent.path or path.suffix != ".jsonl":
+            continue
+        child = codex_sources.read_source(path)
+        if (
+            child.parent_session_id == parent.session_id
+            and child.session_id in child_ids
+        ):
+            children.append(path)
+    return tuple(children)
+
+
+@cache
+def _committed_parent(root: Path) -> CodexSource:
+    parents = []
+    for path in sorted((root / "native").rglob("*.jsonl")):
+        source = codex_sources.read_source(path)
+        if source.session_id and is_parent_rollout(source):
+            parents.append(source)
+    (parent,) = parents
+    return parent
+
+
+def committed_transcript(root: Path = ROOT) -> Path:
+    return _committed_parent(root).path
+
+
+def committed_session_id(root: Path = ROOT) -> str:
+    session_id = _committed_parent(root).session_id
+    assert session_id, "Committed Codex capture lacks a recorded session ID"
+    return session_id
+
+
+@cache
+def committed_children(root: Path = ROOT) -> tuple[Path, ...]:
+    paths = sorted((root / "native").rglob("*.jsonl"))
+    return related_children(_committed_parent(root), paths)
+
+
+def committed_child() -> Path:
+    (child,) = committed_children()
+    return child
 
 
 def recorded_child_ids(entries):
@@ -74,7 +120,7 @@ def image_message(entries):
 
 def exec_interactions():
     """Two recorded same-name calls and their ID-matched results for boundaries."""
-    entries = load_entries(TRANSCRIPT)
+    entries = load_entries(committed_transcript())
     calls = []
     for entry in response_items(entries, codex_protocol.CUSTOM_TOOL_CALL):
         if entry["payload"]["name"] == "exec":
@@ -92,9 +138,9 @@ def exec_interactions():
     return [human_message(entries), *calls, *results]
 
 
-def question_interaction(transcript=TRANSCRIPT):
+def question_interaction(transcript=None):
     """One native request/answer pair, without unrelated calls in the full session."""
-    entries = load_entries(transcript)
+    entries = load_entries(transcript or committed_transcript())
     for call in response_items(entries, codex_protocol.FUNCTION_CALL):
         if call["payload"]["name"] != codex_protocol.REQUEST_USER_INPUT:
             continue

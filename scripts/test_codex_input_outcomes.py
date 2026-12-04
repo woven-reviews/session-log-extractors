@@ -7,7 +7,9 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from codex_fixture import TRANSCRIPT
+from codex_fixture import (
+    committed_transcript,
+)
 from repository_fixture import init_checkout
 
 from session_log_extractors import codex_protocol, codex_sources
@@ -17,7 +19,7 @@ from session_log_extractors.session_log_envelope import export_session
 
 def _bookkeeping_records():
     records = []
-    for line in TRANSCRIPT.read_text().splitlines():
+    for line in committed_transcript().read_text().splitlines():
         record = json.loads(line)
         if record.get("type") in (
             codex_protocol.SESSION_META,
@@ -76,7 +78,7 @@ def test_empty_input_exports_normal_envelope(content, destination, tmp_path, cap
 
 
 def test_bookkeeping_interpretation_is_source_free_and_preserves_metadata(monkeypatch):
-    source = codex.read_source(TRANSCRIPT)
+    source = codex.read_source(committed_transcript())
     source.entries = _bookkeeping_records()
     expected_timestamp = source.entries[0]["timestamp"]
     expected_models = []
@@ -131,7 +133,7 @@ def test_partial_input_preserves_content_and_diagnoses_skips(
 ):
     transcript = tmp_path / "partial.jsonl"
     if populated:
-        text = TRANSCRIPT.read_text()
+        text = committed_transcript().read_text()
     else:
         _write_records(transcript, _bookkeeping_records())
         text = transcript.read_text()
@@ -221,7 +223,7 @@ def test_batch_output_directory_failure_returns_error(tmp_path, monkeypatch, cap
 
 def test_unreadable_single_session_reports_error(tmp_path, monkeypatch, capsys):
     transcript = tmp_path / "session.jsonl"
-    transcript.write_bytes(TRANSCRIPT.read_bytes())
+    transcript.write_bytes(committed_transcript().read_bytes())
 
     def unreadable(*args, **kwargs):
         raise PermissionError(f"cannot read {transcript}")

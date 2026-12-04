@@ -59,9 +59,9 @@ def rollouts(tmp_path, monkeypatch):
     root.mkdir()
     paths = []
     for name, capture, changes in [
-        ("main", fixture.TRANSCRIPT, {}),
-        ("child", fixture.CHILD_TRANSCRIPT, {}),
-        ("guardian", fixture.TRANSCRIPT, GUARDIAN_METADATA),
+        ("main", fixture.committed_transcript(), {}),
+        ("child", fixture.committed_child(), {}),
+        ("guardian", fixture.committed_transcript(), GUARDIAN_METADATA),
     ]:
         metadata = {"cwd": str(tmp_path), "id": name + "-recorded-id", **changes}
         path = _write_rollout(root / (name + ".jsonl"), capture, metadata)
@@ -123,7 +123,7 @@ def test_explicit_guardian_extraction_keeps_conversation(rollouts, selector, cap
     )
     assert status == 0
     exported = json.loads(capsys.readouterr().out)
-    baseline = codex.extract_transcript(fixture.TRANSCRIPT)
+    baseline = codex.extract_transcript(fixture.committed_transcript())
     assert len(exported["events"]) == len(baseline["events"])
     for actual, original in zip(exported["events"], baseline["events"], strict=True):
         assert actual.get("text") == original.get("text")
@@ -146,9 +146,11 @@ def test_explicit_guardian_extraction_keeps_conversation(rollouts, selector, cap
 def test_guardian_context_resolves_all_prompts_and_preserves_evidence(
     metadata, tmp_path, monkeypatch
 ):
-    path = _write_rollout(tmp_path / "guardian.jsonl", fixture.TRANSCRIPT, metadata)
+    path = _write_rollout(
+        tmp_path / "guardian.jsonl", fixture.committed_transcript(), metadata
+    )
     source = codex.read_source(path)
-    baseline = codex.interpret_source(codex.read_source(fixture.TRANSCRIPT))
+    baseline = codex.interpret_source(codex.read_source(fixture.committed_transcript()))
     source_before = deepcopy(source)
 
     def forbidden(*args, **kwargs):
@@ -193,11 +195,11 @@ def test_child_without_usable_boundary_retains_ambiguity_and_resolved_deliveries
     boundary, tmp_path
 ):
     if boundary == "string":
-        header = sources.load_entries(fixture.CHILD_TRANSCRIPT)[0]["payload"]
+        header = sources.load_entries(fixture.committed_child())[0]["payload"]
         boundary = str(header["subagent_history_start_ordinal"])
     path = _write_rollout(
         tmp_path / "child.jsonl",
-        fixture.CHILD_TRANSCRIPT,
+        fixture.committed_child(),
         {"subagent_history_start_ordinal": boundary},
         omitted_fields=("subagent_history_start_ordinal",)
         if boundary == "missing"
@@ -226,7 +228,7 @@ def test_child_without_usable_boundary_retains_ambiguity_and_resolved_deliveries
 
 @pytest.mark.parametrize("ordinal", ["boundary", None, False, -1, "string"])
 def test_child_prompt_ownership_requires_recorded_position(ordinal, tmp_path):
-    entries = sources.load_entries(fixture.CHILD_TRANSCRIPT)
+    entries = sources.load_entries(fixture.committed_child())
     # Controlled compatibility case: a parent task delivered as user.text after
     # the recorded boundary, rather than the capture's explicit agent_message.
     prompt = deepcopy(fixture.human_message(entries))
@@ -256,7 +258,9 @@ def test_child_prompt_ownership_requires_recorded_position(ordinal, tmp_path):
     ],
 )
 def test_unfamiliar_metadata_does_not_reclassify_normal_inputs(metadata, tmp_path):
-    path = _write_rollout(tmp_path / "normal.jsonl", fixture.TRANSCRIPT, metadata)
+    path = _write_rollout(
+        tmp_path / "normal.jsonl", fixture.committed_transcript(), metadata
+    )
     source = codex.read_source(path)
     session = codex.interpret_source(source)
     message = _message(session, fixture.human_message(source.entries))
@@ -273,7 +277,7 @@ def test_unfamiliar_metadata_does_not_reclassify_normal_inputs(metadata, tmp_pat
 def test_independent_child_indicators_keep_injections_and_agent_deliveries(
     metadata, tmp_path
 ):
-    path = _write_rollout(tmp_path / "child.jsonl", fixture.CHILD_TRANSCRIPT, metadata)
+    path = _write_rollout(tmp_path / "child.jsonl", fixture.committed_child(), metadata)
     source = codex.read_source(path)
     session = codex.interpret_source(source)
     delivery = fixture.response_items(source.entries, "agent_message")[-1]
@@ -285,7 +289,7 @@ def test_independent_child_indicators_keep_injections_and_agent_deliveries(
 
 
 def test_guardian_legacy_event_without_content_provenance_is_harness(tmp_path):
-    entries = sources.load_entries(fixture.TRANSCRIPT)
+    entries = sources.load_entries(fixture.committed_transcript())
     # Legacy events carry no block provenance. Rollout identity establishes the
     # internal reviewer even without a response_item view to merge.
     entries[0]["payload"].update(GUARDIAN_METADATA)
