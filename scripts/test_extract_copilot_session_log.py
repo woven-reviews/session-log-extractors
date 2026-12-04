@@ -21,7 +21,7 @@ from copilot_fixture import (
     ASSETS,
     DATABASE,
     ROOT,
-    committed_session_id,
+    SESSION_ID,
     native_prose_source,
     native_records,
     native_source,
@@ -785,7 +785,7 @@ def _cli(root, *args):
 @pytest.mark.parametrize("database", ["missing", "no-row", "corrupt"])
 @pytest.mark.parametrize("prefix", [False, True])
 def test_event_only_extraction_ignores_database(tmp_path, database, prefix):
-    _session(tmp_path, committed_session_id())
+    _session(tmp_path, SESSION_ID)
     path = tmp_path / ".copilot" / "session-store.db"
     if database == "no-row":
         shutil.copyfile(DATABASE, path)
@@ -793,13 +793,13 @@ def test_event_only_extraction_ignores_database(tmp_path, database, prefix):
             connection.execute("DELETE FROM sessions")
     elif database == "corrupt":
         path.write_text("unreadable as SQLite")
-    selector = committed_session_id()[:8] if prefix else committed_session_id()
+    selector = SESSION_ID[:8] if prefix else SESSION_ID
 
     result = _cli(tmp_path, selector, "--output", "-")
 
     assert result.returncode == 0, result.stderr
     envelope = json.loads(result.stdout)
-    assert envelope["session_id"] == committed_session_id()
+    assert envelope["session_id"] == SESSION_ID
     assert envelope["events"]
     assert envelope["cwd"] == str(tmp_path)
     assert envelope["started_at"] == "2026-01-01T00:00:00Z"
@@ -877,8 +877,7 @@ def test_unrelated_invalid_source_does_not_block_explicit_selection(tmp_path):
     assert json.loads(result.stdout)["events"]
 
 
-def _installed_session(tmp_path, session_id=None):
-    session_id = session_id or committed_session_id()
+def _installed_session(tmp_path, session_id=SESSION_ID):
     """Install a complete capture whose recorded start cwd matches the test."""
     path = _session(tmp_path, session_id, cwd=Path.cwd())
     return path.parent.parent
@@ -891,7 +890,7 @@ def test_event_cli_preserves_full_identity_in_every_destination(tmp_path, capsys
     output.mkdir()
     args = ["--state-root", str(root)]
     if mode != "batch":
-        args.append(committed_session_id())
+        args.append(SESSION_ID)
     if mode == "stdout":
         args.extend(["--output", "-"])
     elif mode == "file":
@@ -911,10 +910,10 @@ def test_event_cli_preserves_full_identity_in_every_destination(tmp_path, capsys
         expected_name = (
             "custom.json"
             if mode == "file"
-            else f"copilot_session_log_raw_2026-01-01_{committed_session_id()[:8]}.json"
+            else f"copilot_session_log_raw_2026-01-01_{SESSION_ID[:8]}.json"
         )
         assert path.name == expected_name
-    assert envelope["session_id"] == committed_session_id()
+    assert envelope["session_id"] == SESSION_ID
     assert envelope["events"]
 
 
@@ -981,7 +980,7 @@ def test_invalid_selected_candidate_has_visible_diagnostic(
     tmp_path, monkeypatch, capsys, problem
 ):
     root = _installed_session(tmp_path)
-    path = root / committed_session_id() / "events.jsonl"
+    path = root / SESSION_ID / "events.jsonl"
     if problem == "invalid":
         path.write_text("invalid\n" * 8)
     elif problem == "directory":
@@ -996,9 +995,7 @@ def test_invalid_selected_candidate_has_visible_diagnostic(
             return original(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "open", denied)
-    status = copilot_log.main(
-        [committed_session_id(), "--state-root", str(root), "--output", "-"]
-    )
+    status = copilot_log.main([SESSION_ID, "--state-root", str(root), "--output", "-"])
     captured = capsys.readouterr()
     assert status == 1
     assert captured.out == ""
@@ -1044,9 +1041,7 @@ def test_selected_source_error_remains_visible(tmp_path, monkeypatch, capsys):
         raise PermissionError("selected source denied")
 
     monkeypatch.setattr(copilot_log, "read_source", denied)
-    status = copilot_log.main(
-        [committed_session_id(), "--state-root", str(root), "--output", "-"]
-    )
+    status = copilot_log.main([SESSION_ID, "--state-root", str(root), "--output", "-"])
     captured = capsys.readouterr()
     assert status == 1
     assert captured.out == ""
@@ -1068,9 +1063,7 @@ def test_event_cli_stdout_error(tmp_path, monkeypatch, capsys):
     output = Mock()
     output.write.side_effect = BrokenPipeError("closed stdout")
     monkeypatch.setattr(copilot_log.sys, "stdout", output)
-    status = copilot_log.main(
-        [committed_session_id(), "--state-root", str(root), "--output", "-"]
-    )
+    status = copilot_log.main([SESSION_ID, "--state-root", str(root), "--output", "-"])
     captured = capsys.readouterr()
     assert status == 1
     assert "closed stdout" in captured.err
@@ -1084,7 +1077,7 @@ def test_event_cli_cap_and_size_warning(tmp_path, monkeypatch, capsys, cap):
     )
     status = copilot_log.main(
         [
-            committed_session_id(),
+            SESSION_ID,
             "--state-root",
             str(root),
             "--output",
@@ -1215,7 +1208,7 @@ def test_discovery_reuses_snapshot_and_bounds_malformed_record_diagnostics(
     tmp_path, monkeypatch, capsys
 ):
     root = _installed_session(tmp_path)
-    path = root / committed_session_id() / "events.jsonl"
+    path = root / SESSION_ID / "events.jsonl"
     expected = copilot_log.build_raw_envelope(copilot_log.read_source(path))
     original_text = path.read_text()
     path.write_text("\n42\n" + original_text + "bad\n" * 6)
@@ -1229,9 +1222,7 @@ def test_discovery_reuses_snapshot_and_bounds_malformed_record_diagnostics(
 
     monkeypatch.setattr(Path, "open", read)
 
-    status = copilot_log.main(
-        [committed_session_id(), "--state-root", str(root), "--output", "-"]
-    )
+    status = copilot_log.main([SESSION_ID, "--state-root", str(root), "--output", "-"])
 
     captured = capsys.readouterr()
     assert status == 0

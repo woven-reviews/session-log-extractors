@@ -1,6 +1,5 @@
 """Offline Codex fixture selection and native-record helpers for tests."""
 
-from functools import cache
 from pathlib import Path
 
 from session_log_extractors import codex_protocol, codex_sources
@@ -33,38 +32,6 @@ def related_children(parent: CodexSource, paths: list[Path]) -> tuple[Path, ...]
     return tuple(children)
 
 
-@cache
-def _committed_parent(root: Path) -> CodexSource:
-    parents = []
-    for path in sorted((root / "native").rglob("*.jsonl")):
-        source = codex_sources.read_source(path)
-        if source.session_id and is_parent_rollout(source):
-            parents.append(source)
-    (parent,) = parents
-    return parent
-
-
-def committed_transcript(root: Path = ROOT) -> Path:
-    return _committed_parent(root).path
-
-
-def committed_session_id(root: Path = ROOT) -> str:
-    session_id = _committed_parent(root).session_id
-    assert session_id, "Committed Codex capture lacks a recorded session ID"
-    return session_id
-
-
-@cache
-def committed_children(root: Path = ROOT) -> tuple[Path, ...]:
-    paths = sorted((root / "native").rglob("*.jsonl"))
-    return related_children(_committed_parent(root), paths)
-
-
-def committed_child() -> Path:
-    (child,) = committed_children()
-    return child
-
-
 def recorded_child_ids(entries):
     """The parent rollout records which child threads participated."""
     child_ids = set()
@@ -79,6 +46,24 @@ def recorded_child_ids(entries):
             if isinstance(identity, str) and identity:
                 child_ids.add(identity)
     return child_ids
+
+
+def _committed_rollouts(native: Path) -> tuple[Path, Path]:
+    paths = sorted(native.glob("*.jsonl"))
+    parents = []
+    for path in paths:
+        source = codex_sources.read_source(path)
+        if source.session_id and is_parent_rollout(source):
+            parents.append(source)
+    assert len(parents) == 1, "Capture must contain exactly one parent rollout"
+    (parent,) = parents
+    children = related_children(parent, paths)
+    assert len(children) == 1, "Capture must contain exactly one related child rollout"
+    (child,) = children
+    return parent.path, child
+
+
+TRANSCRIPT, CHILD_TRANSCRIPT = _committed_rollouts(ROOT / "native")
 
 
 def response_items(entries, kind):
@@ -120,7 +105,7 @@ def image_message(entries):
 
 def exec_interactions():
     """Two recorded same-name calls and their ID-matched results for boundaries."""
-    entries = load_entries(committed_transcript())
+    entries = load_entries(TRANSCRIPT)
     calls = []
     for entry in response_items(entries, codex_protocol.CUSTOM_TOOL_CALL):
         if entry["payload"]["name"] == "exec":
@@ -138,9 +123,9 @@ def exec_interactions():
     return [human_message(entries), *calls, *results]
 
 
-def question_interaction(transcript=None):
+def question_interaction(transcript=TRANSCRIPT):
     """One native request/answer pair, without unrelated calls in the full session."""
-    entries = load_entries(transcript or committed_transcript())
+    entries = load_entries(transcript)
     for call in response_items(entries, codex_protocol.FUNCTION_CALL):
         if call["payload"]["name"] != codex_protocol.REQUEST_USER_INPUT:
             continue

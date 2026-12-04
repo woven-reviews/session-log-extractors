@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from codex_fixture import (
     ASSETS,
-    committed_transcript,
+    TRANSCRIPT,
     exec_interactions,
     human_message,
     image_message,
@@ -137,7 +137,7 @@ def test_codex_structured_skill_call_is_recorded():
 
 
 def test_codex_initial_response_item_user_message_is_exported_once():
-    user = human_message(load_entries(committed_transcript()))
+    user = human_message(load_entries(TRANSCRIPT))
     text = user["payload"]["content"][0]["text"]
     # Add the legacy event view of the same captured input to test deduplication.
     duplicate = {
@@ -444,7 +444,7 @@ def _session_entries(session_id: str, cwd: Path, message: str):
     Only session identity, cwd, and the operator-controlled input differ; tool
     history is irrelevant to these small selection/error scenarios.
     """
-    captured = load_entries(committed_transcript())
+    captured = load_entries(TRANSCRIPT)
     metadata = captured[0]
     user = human_message(captured)
     metadata["payload"].update(id=session_id, cwd=str(cwd))
@@ -1111,7 +1111,7 @@ def test_interpret_patch_apply_end_before_any_turn_retains_harness_activity():
 
 
 def test_interpret_assistant_message_before_any_user_is_preserved():
-    entries = load_entries(committed_transcript())
+    entries = load_entries(TRANSCRIPT)
     # Omit preceding inputs to exercise an assistant-only partial transcript.
     for entry in response_items(entries, "message"):
         if entry["payload"].get("role") == "assistant":
@@ -1344,7 +1344,7 @@ def test_first_timestamp_empty_entries_returns_none():
 
 
 def test_session_models_dedupes_and_ignores_missing():
-    entries = load_entries(committed_transcript())
+    entries = load_entries(TRANSCRIPT)
     expected = []
     for entry in entries:
         model = entry["payload"].get("model")
@@ -1401,7 +1401,7 @@ def test_multiple_plan_updates():
 
 
 def test_records_files_changed():
-    entries = load_entries(committed_transcript())
+    entries = load_entries(TRANSCRIPT)
     expected = []
     for entry in entries:
         item = entry["payload"].get("item", {})
@@ -1497,13 +1497,13 @@ def test_main_errors_when_transcript_not_found():
 def test_main_single_session_to_stdout():
     captured = io.StringIO()
     with contextlib.redirect_stdout(captured):
-        status = main(["--transcript", str(committed_transcript()), "--output", "-"])
+        status = main(["--transcript", str(TRANSCRIPT), "--output", "-"])
     assert status == 0
     envelope = json.loads(captured.getvalue())
     assert envelope["harness"] == "codex"
     assert "CAPTURE_FIRST" in captured.getvalue()
     captured_changes = []
-    for entry in load_entries(committed_transcript()):
+    for entry in load_entries(TRANSCRIPT):
         item = entry["payload"].get("item", {})
         if item.get("type") == "FileChange" and item.get("status") == "completed":
             captured_changes.extend(item["changes"])
@@ -1514,12 +1514,10 @@ def test_main_single_session_to_stdout():
 
 def test_main_single_session_writes_only_json(tmp_path):
     destination = tmp_path / "out.json"
-    status = main(
-        ["--transcript", str(committed_transcript()), "--output", str(destination)]
-    )
+    status = main(["--transcript", str(TRANSCRIPT), "--output", str(destination)])
     assert status == 0
     envelope = json.loads(destination.read_text())
-    recorded_entries = load_entries(committed_transcript())
+    recorded_entries = load_entries(TRANSCRIPT)
     expected_models = []
     for entry in recorded_entries:
         model = entry["payload"].get("model")
@@ -1669,9 +1667,7 @@ def test_extract_all_write_failure_is_skipped():
 def test_main_write_failure_for_explicit_output_path(tmp_path):
     destination = tmp_path / "out.json"
     destination.mkdir()
-    status = main(
-        ["--transcript", str(committed_transcript()), "--output", str(destination)]
-    )
+    status = main(["--transcript", str(TRANSCRIPT), "--output", str(destination)])
     assert status == 1
 
 
@@ -1679,7 +1675,7 @@ def test_main_write_failure_for_explicit_output_path(tmp_path):
 def test_json_entrypoints_bypass_presentation(mode, tmp_path, monkeypatch, capsys):
     init_checkout(tmp_path)
     transcript = tmp_path / "session.jsonl"
-    entries = load_entries(committed_transcript())
+    entries = load_entries(TRANSCRIPT)
     entries[0]["payload"].update(id="s1", cwd=str(tmp_path))
     _write_jsonl(transcript, entries)
     expected = _events(entries)
@@ -1873,7 +1869,7 @@ def test_codex_cli_uses_public_stages(batch, tmp_path, monkeypatch, capsys):
             return mod.interpret_source(source)
 
     monkeypatch.setattr(mod, "EXTRACTOR", RecordingExtractor(), raising=False)
-    entries = load_entries(committed_transcript())
+    entries = load_entries(TRANSCRIPT)
     entries[0]["payload"]["cwd"] = str(tmp_path)
     _write_jsonl(tmp_path / "s.jsonl", entries)
     monkeypatch.chdir(tmp_path)
@@ -1981,7 +1977,7 @@ def test_native_results_match_ids_across_user_messages_and_export_without_mutati
 
 @pytest.mark.parametrize("output", ["", None, "missing"])
 def test_native_result_missing_null_and_empty_stay_distinct(output):
-    source = mod.CodexSource(committed_transcript(), question_interaction())
+    source = mod.CodexSource(TRANSCRIPT, question_interaction())
     recorded_values = []
     for event in source.entries:
         if event["payload"].get("type") == codex_protocol.FUNCTION_CALL_OUTPUT:
@@ -2013,9 +2009,9 @@ def test_native_result_missing_null_and_empty_stay_distinct(output):
 
 
 def test_native_message_ids_and_image_ownership_survive():
-    entries = load_entries(committed_transcript())
+    entries = load_entries(TRANSCRIPT)
     user = image_message(entries)
-    source = mod.CodexSource(committed_transcript(), [user])
+    source = mod.CodexSource(TRANSCRIPT, [user])
     user["payload"].update(
         id="image-owner", message_id="message-1", parent_id="parent-1"
     )

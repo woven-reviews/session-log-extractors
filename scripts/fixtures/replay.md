@@ -12,11 +12,12 @@ bundle per harness and keep the pytest exit status and output for each run.
 | GitHub Copilot CLI | `env -u SLE_FIXTURE_ROOT_COPILOT uv run --locked pytest scripts -m copilot_replay` | `SLE_FIXTURE_ROOT_COPILOT=/path/to/copilot-bundle uv run --locked pytest scripts -m copilot_replay` |
 
 Append `--collect-only -q` to list the current replay node IDs for a harness.
-Tests opt in by requesting its replay fixture. Historical recordings, sanitizer
-checks, and deliberately controlled inputs keep their committed fixture paths
-when run in the same pytest invocation. Each committed baseline selects a
-version directory. Tests discover its main log and related child files during
-execution from the native layout and recorded identities.
+The replay checks use the current approved recording by default. They include
+running the extractor's command-line script against the recording. Tests for
+historical formats, sanitization, and controlled edge cases read their inputs
+directly, even when run in the same pytest invocation. When promoting a new
+capture, retain the smallest piece of older recorded evidence needed to test
+each older format we still support.
 
 ## Bundle layout and manifest
 
@@ -36,30 +37,7 @@ native evidence to select related child transcripts from the declared files.
 The downstream workflow uses `coverage.json` to classify missing evidence.
 Replay leaves the ledger available for that step.
 
-### Claude Code
-
-```json
-{
-  "schema_version": 1,
-  "harness": "claude",
-  "cli_version": "2.1.312",
-  "run_id": "daily-claude-123",
-  "main": {
-    "session_id": "65036844-09ed-4e91-8ed7-8636dfd163db",
-    "path": "native/65036844-09ed-4e91-8ed7-8636dfd163db.jsonl"
-  },
-  "sidecars": [
-    {"path": "native/65036844-09ed-4e91-8ed7-8636dfd163db/subagents/agent-a2923ceb80fc3e3ac.jsonl"},
-    {"path": "native/65036844-09ed-4e91-8ed7-8636dfd163db/subagents/agent-a2923ceb80fc3e3ac.meta.json"}
-  ]
-}
-```
-
-A child transcript belongs in the main transcript's `<stem>/subagents/`
-directory and carries the main log's recorded `sessionId`. Keep the adjacent
-`.meta.json` when the CLI writes it.
-
-### Codex
+For example, a Codex manifest can declare a main rollout and one child:
 
 ```json
 {
@@ -77,30 +55,18 @@ directory and carries the main log's recorded `sessionId`. Keep the adjacent
 }
 ```
 
-Replay verifies the owning `session_meta` in each rollout. The child records
-the main rollout's ID as its parent, and the main rollout includes the child's
-ID in recorded subagent activity.
+Use `claude`, `codex`, or `copilot` for the harness. Each CLI keeps its
+native layout and relationships:
 
-### GitHub Copilot CLI
-
-```json
-{
-  "schema_version": 1,
-  "harness": "copilot",
-  "cli_version": "1.0.104-3",
-  "run_id": "daily-copilot-123",
-  "main": {
-    "session_id": "07640183-dc62-4ab4-813f-d9f285a63b90",
-    "path": "native/session-state/07640183-dc62-4ab4-813f-d9f285a63b90/events.jsonl"
-  },
-  "sidecars": []
-}
-```
-
-The directory name and the main log's primary `session.start` ID must match
-`main.session_id`. Child activity is inline and uses recorded agent scope.
-Replay needs the event log and its prepared assets. Other native files, such
-as `plan.md`, can be declared if retained with the bundle.
+- **Claude Code** puts child transcripts under the main transcript's
+  `<stem>/subagents/` directory. They carry the main log's `sessionId`. Keep
+  the adjacent `.meta.json` when present.
+- **Codex** records the parent ID in the child's rollout and the child ID in
+  the parent's subagent activity.
+- **GitHub Copilot CLI** writes the main log to
+  `native/session-state/<session_id>/events.jsonl`. The directory and the
+  primary `session.start` record must agree on the session ID. Child activity
+  appears in the same log.
 
 ## Verification and private workflow handoff
 

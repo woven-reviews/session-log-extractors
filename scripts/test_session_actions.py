@@ -4,12 +4,8 @@ import json
 from copy import deepcopy
 
 import pytest
-from claude_fixture import (
-    committed_transcript,
-)
-from codex_fixture import (
-    committed_transcript as codex_committed_transcript,
-)
+from claude_fixture import TRANSCRIPT
+from codex_fixture import TRANSCRIPT as CODEX_TRANSCRIPT
 from copilot_fixture import ROOT as COPILOT_ROOT
 from copilot_fixture import native_records
 
@@ -406,7 +402,7 @@ def test_unsupported_invocations_and_missing_task_text_remain_explicit(kind):
 
 def _claude_calls():
     calls = []
-    for record in read_source(committed_transcript()).entries:
+    for record in read_source(TRANSCRIPT).entries:
         content = record.get("message", {}).get("content")
         if record.get("type") != claude_protocol.ASSISTANT_RECORD or not isinstance(
             content, list
@@ -423,7 +419,7 @@ def _native_calls(harness):
         return _claude_calls()
     calls = []
     if harness == "codex":
-        for record in load_entries(codex_committed_transcript()):
+        for record in load_entries(CODEX_TRANSCRIPT):
             payload = record.get("payload", {})
             if (
                 payload.get("type") == codex_protocol.FUNCTION_CALL
@@ -523,7 +519,7 @@ def _confirmed_claude_edits():
         if name == claude_protocol.EDIT_TOOL:
             edits[call_id] = payload
     interactions = []
-    for record in read_source(committed_transcript()).entries:
+    for record in read_source(TRANSCRIPT).entries:
         result = record.get("toolUseResult")
         if not isinstance(result, dict) or not result.get("structuredPatch"):
             continue

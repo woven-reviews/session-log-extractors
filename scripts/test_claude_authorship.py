@@ -4,10 +4,7 @@ import json
 from copy import deepcopy
 
 import pytest
-from claude_fixture import (
-    committed_transcript,
-    workspace_command,
-)
+from claude_fixture import TRANSCRIPT, workspace_command
 
 from session_log_extractors import claude_protocol
 from session_log_extractors import extract_claude_session_log as claude
@@ -15,9 +12,9 @@ from session_log_extractors.claude_sources import ClaudeSource
 from session_log_extractors.session_log_envelope import export_session
 
 
-def _recorded_user(marker, transcript=None):
+def _recorded_user(marker, transcript=TRANSCRIPT):
     matches = []
-    for entry in claude.load_entries(transcript or committed_transcript()):
+    for entry in claude.load_entries(transcript):
         content = entry.get("message", {}).get("content")
         if entry.get("type") == claude_protocol.USER_RECORD and isinstance(
             content, str
@@ -29,9 +26,9 @@ def _recorded_user(marker, transcript=None):
     return entry
 
 
-def _queued_record(transcript=None):
+def _queued_record(transcript=TRANSCRIPT):
     matches = []
-    for entry in claude.load_entries(transcript or committed_transcript()):
+    for entry in claude.load_entries(transcript):
         if entry.get("attachment", {}).get("type") == "queued_command":
             matches.append(entry)
     assert len(matches) == 1, "Expected a native queued command"
@@ -40,7 +37,7 @@ def _queued_record(transcript=None):
 
 
 def _interpret(entries):
-    session = claude.interpret_source(ClaudeSource(committed_transcript(), entries))
+    session = claude.interpret_source(ClaudeSource(TRANSCRIPT, entries))
     assert session is not None
     return session
 
@@ -387,14 +384,14 @@ def test_queued_empty_activity_and_malformed_attachment_do_not_create_messages()
     empty["rendered"] = []
     malformed = deepcopy(empty)
     malformed["attachment"] = None
-    source = ClaudeSource(committed_transcript(), [empty, malformed])
+    source = ClaudeSource(TRANSCRIPT, [empty, malformed])
     session = claude.interpret_source(source)
     assert session["events"] == []
 
 
-def _recorded_interruptions(transcript=None):
+def _recorded_interruptions(transcript=TRANSCRIPT):
     interruptions = []
-    for entry in claude.load_entries(transcript or committed_transcript()):
+    for entry in claude.load_entries(transcript):
         content = entry.get("message", {}).get("content")
         if content == [
             {
@@ -463,9 +460,9 @@ def test_explicit_injection_evidence_overrides_control_notice_spelling():
     assert actual_sources == ["harness"]
 
 
-def _recorded_shell_input(transcript=None):
+def _recorded_shell_input(transcript=TRANSCRIPT):
     matches = []
-    for entry in claude.load_entries(transcript or committed_transcript()):
+    for entry in claude.load_entries(transcript):
         content = entry.get("message", {}).get("content")
         if isinstance(content, str) and content.startswith("<bash-input>"):
             matches.append(entry)
@@ -525,7 +522,7 @@ def test_shell_input_recognition_requires_the_native_standalone_record(shape):
 def _recorded_user_shell_activity():
     shell_input = _recorded_shell_input()
     matches = []
-    for entry in claude.load_entries(committed_transcript()):
+    for entry in claude.load_entries(TRANSCRIPT):
         content = entry.get("message", {}).get("content")
         if entry.get("parentUuid") == shell_input["uuid"]:
             if isinstance(content, str) and content.startswith("<bash-stdout>"):
@@ -630,7 +627,7 @@ def test_shell_output_link_does_not_override_recorded_content_or_provenance(shap
 
 
 def _recorded_custom_command():
-    entry, _, _ = workspace_command(claude.load_entries(committed_transcript()))
+    entry, _, _ = workspace_command(claude.load_entries(TRANSCRIPT))
     return entry
 
 
@@ -682,7 +679,7 @@ def test_command_invocation_needs_recorded_human_provenance_and_native_shape(bou
 
 
 def test_command_authorship_is_independent_of_fixture_command_name():
-    entry, command, _ = workspace_command(claude.load_entries(committed_transcript()))
+    entry, command, _ = workspace_command(claude.load_entries(TRANSCRIPT))
     # Keep native provenance and command structure; rename only the disposable
     # fixture command so the rule cannot depend on its capture-specific name.
     entry["message"]["content"] = entry["message"]["content"].replace(
@@ -694,9 +691,9 @@ def test_command_authorship_is_independent_of_fixture_command_name():
     assert message["command"] == "/other-command"
 
 
-def _recorded_model_invocations(transcript=None):
+def _recorded_model_invocations(transcript=TRANSCRIPT):
     matches = []
-    for entry in claude.load_entries(transcript or committed_transcript()):
+    for entry in claude.load_entries(transcript):
         content = entry.get("message", {}).get("content")
         if entry.get("type") == claude_protocol.USER_RECORD and isinstance(
             content, str
@@ -754,7 +751,7 @@ def test_model_selector_recognition_requires_its_native_control_record(shape):
 
 def _recorded_model_selections():
     selections = []
-    entries = claude.load_entries(committed_transcript())
+    entries = claude.load_entries(TRANSCRIPT)
     for invocation in _recorded_model_invocations():
         results = []
         for entry in entries:
@@ -861,10 +858,10 @@ def test_model_result_link_respects_native_shape_and_injection_provenance(shape)
     assert actual_sources == [expected_source]
 
 
-def _recorded_compact_invocations(transcript=None):
+def _recorded_compact_invocations(transcript=TRANSCRIPT):
     matches = []
     forms = set()
-    for entry in claude.load_entries(transcript or committed_transcript()):
+    for entry in claude.load_entries(transcript):
         content = entry.get("message", {}).get("content")
         if entry.get("type") != claude_protocol.USER_RECORD or not isinstance(
             content, str
@@ -928,7 +925,7 @@ def test_compact_control_recognition_excludes_other_text_and_unmarked_sdk_prompt
 
 def _recorded_compact_completion():
     matches = []
-    entries = claude.load_entries(committed_transcript())
+    entries = claude.load_entries(TRANSCRIPT)
     for invocation in _recorded_compact_invocations():
         content = invocation["message"]["content"]
         if not content.startswith("<command-name>"):

@@ -4,10 +4,7 @@ import json
 from copy import deepcopy
 
 import pytest
-from codex_fixture import (
-    committed_transcript,
-    question_interaction,
-)
+from codex_fixture import TRANSCRIPT, question_interaction
 
 from session_log_extractors import codex_protocol
 from session_log_extractors.codex_sources import read_source
@@ -15,7 +12,7 @@ from session_log_extractors.tool_inputs.codex import input_schema
 
 
 def test_native_question_schema_retains_unknown_fields():
-    source = read_source(committed_transcript())
+    source = read_source(TRANSCRIPT)
     source.entries = question_interaction()
     question_calls = []
     for entry in source.entries:

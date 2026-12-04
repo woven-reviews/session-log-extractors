@@ -1,6 +1,5 @@
 """The explicitly selected current Copilot capture, shared by offline tests."""
 
-from functools import cache
 from pathlib import Path
 
 from session_log_extractors import copilot_protocol
@@ -8,28 +7,19 @@ from session_log_extractors import copilot_sources as sources
 
 ROOT = Path(__file__).parent / "fixtures" / "copilot" / "1.0.104-3"
 STATE_ROOT = ROOT / "native" / "session-state"
+(TRANSCRIPT,) = STATE_ROOT.glob("*/events.jsonl")
+SESSION_ID = TRANSCRIPT.parent.name
 DATABASE = ROOT / "native" / "session-store.db"
 ASSETS = ROOT / "assets"
 
 
-@cache
-def committed_transcript(root: Path = ROOT) -> Path:
-    (transcript,) = (root / "native" / "session-state").glob("*/events.jsonl")
-    return transcript
-
-
-@cache
-def committed_session_id(root: Path = ROOT) -> str:
-    return sources.read_source(committed_transcript(root)).session.session_id
-
-
 def native_records():
-    return sources.parse_state_records(committed_transcript().read_text().splitlines())
+    return sources.parse_state_records(TRANSCRIPT.read_text().splitlines())
 
 
-def native_source(transcript=None):
+def native_source(transcript=TRANSCRIPT):
     """Load the whole selected session without consulting the operator's store."""
-    return sources.read_source(transcript or committed_transcript())
+    return sources.read_source(transcript)
 
 
 def recorded_calls(session):

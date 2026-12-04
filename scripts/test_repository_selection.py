@@ -8,9 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from codex_fixture import (
-    committed_child as codex_child,
-)
+from codex_fixture import CHILD_TRANSCRIPT as CODEX_CHILD
 from copilot_fixture import native_records as copilot_native_records
 from repository_fixture import (
     _git,
@@ -516,7 +514,7 @@ def test_repository_keeps_codex_child_and_excludes_guardian(tmp_path, checkouts)
     guardian.write_text("\n".join(lines))
     os.utime(guardian, (3, 3))
     child = guardian.parent / "child.jsonl"
-    child_lines = codex_child().read_text().splitlines()
+    child_lines = CODEX_CHILD.read_text().splitlines()
     # Preserve recorded child ownership/history fields; change only its
     # starting cwd and identity in the owning metadata header.
     header = json.loads(child_lines[0])

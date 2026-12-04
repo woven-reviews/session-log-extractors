@@ -5,12 +5,8 @@ from copy import deepcopy
 
 import pytest
 from claude_fixture import ROOT as CLAUDE_ROOT
-from claude_fixture import (
-    committed_transcript as claude_committed_transcript,
-)
-from codex_fixture import (
-    committed_transcript as codex_committed_transcript,
-)
+from claude_fixture import TRANSCRIPT as CLAUDE_TRANSCRIPT
+from codex_fixture import TRANSCRIPT as CODEX_TRANSCRIPT
 from copilot_fixture import native_records
 
 from session_log_extractors import claude_protocol, codex_protocol, copilot_protocol
@@ -248,7 +244,7 @@ def test_structured_decision_facts_survive_raw_result_policy(limit):
 
 
 def _claude_interactions():
-    records = read_source(claude_committed_transcript()).entries
+    records = read_source(CLAUDE_TRANSCRIPT).entries
     calls = {}
     for record in records:
         if record.get("type") == claude_protocol.ASSISTANT_RECORD:
@@ -403,7 +399,7 @@ def test_claude_plan_tool_error_does_not_establish_rejection():
     else:
         pytest.fail("Capture lacks a native plan activity")
     assistants = []
-    for entry in read_source(claude_committed_transcript()).entries:
+    for entry in read_source(CLAUDE_TRANSCRIPT).entries:
         if entry.get("type") != claude_protocol.ASSISTANT_RECORD:
             continue
         for block in claude._content_blocks(entry):
@@ -420,7 +416,7 @@ def test_claude_plan_tool_error_does_not_establish_rejection():
     record.pop("toolUseResult", None)
 
     session = claude.interpret_source(
-        claude.ClaudeSource(claude_committed_transcript(), [assistant, record])
+        claude.ClaudeSource(CLAUDE_TRANSCRIPT, [assistant, record])
     )
 
     (message,) = session["events"]
@@ -628,13 +624,13 @@ def _codex_native_refusal_evidence(entries):
 
 
 def test_codex_native_cancellations_stay_distinct_from_settings_refusal():
-    entries = load_entries(codex_committed_transcript())
+    entries = load_entries(CODEX_TRANSCRIPT)
     calls, cancellations, settings = _codex_native_refusal_evidence(entries)
     assert len(cancellations) >= 2, "Permission and question cancellations required"
     assert len(settings) == 1, "Settings refusal must remain distinct"
     for result in cancellations + settings:
         assert result["call_id"] in calls
-    session = interpret_source(CodexSource(codex_committed_transcript(), entries))
+    session = interpret_source(CodexSource(CODEX_TRANSCRIPT, entries))
     (settings_result,) = settings
     assert session is not None
     decoded = json.loads(json.dumps(session))

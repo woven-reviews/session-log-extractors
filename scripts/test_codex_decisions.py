@@ -3,10 +3,7 @@
 from copy import deepcopy
 
 import pytest
-from codex_fixture import (
-    committed_transcript,
-    exec_interactions,
-)
+from codex_fixture import TRANSCRIPT, exec_interactions
 
 from session_log_extractors import codex_protocol
 from session_log_extractors.codex_sources import CodexSource, load_entries
@@ -15,7 +12,7 @@ from session_log_extractors.session_log_envelope import export_session
 
 
 def _interpret(entries):
-    session = interpret_source(CodexSource(committed_transcript(), entries))
+    session = interpret_source(CodexSource(TRANSCRIPT, entries))
     assert session is not None
     return session
 
@@ -163,7 +160,7 @@ def test_controlled_non_denials_do_not_create_decisions(output):
 
 def _controlled_user(text):
     # Keep native authorship evidence while controlling an explicit statement.
-    entries = load_entries(committed_transcript())
+    entries = load_entries(TRANSCRIPT)
     for entry in entries:
         payload = entry["payload"]
         if (
@@ -306,7 +303,7 @@ def test_full_candidate_feedback_survives_textual_result_cap(limit):
 
 
 def test_native_generated_plan_wording_can_change_without_changing_ownership():
-    entries = load_entries(committed_transcript())
+    entries = load_entries(TRANSCRIPT)
     expected_texts = []
     for entry in entries:
         payload = entry["payload"]

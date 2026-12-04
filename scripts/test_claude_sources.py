@@ -1,8 +1,6 @@
 """Claude session-directory facts and repository-store discovery."""
 
-from claude_fixture import (
-    committed_transcript,
-)
+from claude_fixture import TRANSCRIPT
 
 from session_log_extractors.claude_sources import (
     load_entries,
@@ -26,7 +24,7 @@ def test_session_cwd_comes_from_the_native_capture(claude_replay):
 
 def _entries_with_unusable_directories():
     """The native capture with every cwd removed, then three unusable values."""
-    entries = load_entries(committed_transcript())
+    entries = load_entries(TRANSCRIPT)
     for entry in entries:
         entry.pop("cwd", None)
     entries[0]["cwd"] = None
@@ -87,7 +85,7 @@ def test_unrelated_transcript_tail_is_not_parsed_during_discovery(tmp_path, caps
     unrelated = store / "unrelated.jsonl"
     # A session still being written can end in a partial record. Discovery
     # needs only the first recorded directory, so the tail stays unread.
-    unrelated.write_text(committed_transcript().read_text() + '{"partial": \n')
+    unrelated.write_text(TRANSCRIPT.read_text() + '{"partial": \n')
     repository = tmp_path / "repository"
     repository.mkdir()
     boundary = RepositoryBoundary((repository.resolve(),))

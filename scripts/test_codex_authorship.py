@@ -15,7 +15,7 @@ META = "internal_chat_message_metadata_passthrough"
 
 
 def _source():
-    return codex.read_source(fixture.committed_transcript())
+    return codex.read_source(fixture.TRANSCRIPT)
 
 
 def _message(session, native):

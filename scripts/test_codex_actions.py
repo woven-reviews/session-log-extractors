@@ -4,9 +4,7 @@ import json
 from copy import deepcopy
 
 import pytest
-from codex_fixture import (
-    committed_transcript,
-)
+from codex_fixture import TRANSCRIPT
 
 from session_log_extractors import codex_protocol
 from session_log_extractors.codex_sources import CodexSource, load_entries
@@ -15,7 +13,7 @@ from session_log_extractors.session_log_envelope import export_session
 
 
 def _interpret(entries):
-    session = interpret_source(CodexSource(committed_transcript(), entries))
+    session = interpret_source(CodexSource(TRANSCRIPT, entries))
     assert session is not None
     return session
 
@@ -337,7 +335,7 @@ def test_error_results_never_confirm_patch_actions(output):
 
 def test_structured_read_events_preserve_unknown_paths_errors_and_native_order():
     # Boundary mutation of a native CommandExecution, without parsing shell text.
-    entries = load_entries(committed_transcript())
+    entries = load_entries(TRANSCRIPT)
     selected = None
     for entry in entries:
         item = entry.get("payload", {}).get("item", {})
@@ -433,7 +431,7 @@ def test_completed_patch_with_conflicting_call_ids_does_not_borrow_ownership():
 
 
 def test_subagent_identity_after_result_still_matches_the_recorded_call_id():
-    entries = load_entries(committed_transcript())
+    entries = load_entries(TRANSCRIPT)
     call = None
     result = None
     activity = None

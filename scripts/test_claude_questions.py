@@ -3,9 +3,7 @@
 from copy import deepcopy
 
 import pytest
-from claude_fixture import (
-    committed_transcript,
-)
+from claude_fixture import TRANSCRIPT
 
 from session_log_extractors import claude_protocol
 from session_log_extractors import extract_claude_session_log as claude
@@ -15,7 +13,7 @@ from session_log_extractors.session_log_envelope import export_session
 
 def _interaction():
     """Select the captured multi-question call by its native multiSelect flag."""
-    entries = claude.load_entries(committed_transcript())
+    entries = claude.load_entries(TRANSCRIPT)
     matches = []
     for entry in entries:
         if entry.get("type") != claude_protocol.ASSISTANT_RECORD:
@@ -48,7 +46,7 @@ def _recorded_result(entries, call_id):
 
 
 def _interpret(entries):
-    session = claude.interpret_source(ClaudeSource(committed_transcript(), entries))
+    session = claude.interpret_source(ClaudeSource(TRANSCRIPT, entries))
     assert session is not None
     return session
 
@@ -449,7 +447,7 @@ def test_single_choice_cannot_become_multiple_selections_from_comma_text():
 
 def _text_only_question_source():
     """Remove alternate payloads to exercise older text-only result records."""
-    entries = claude.load_entries(committed_transcript())
+    entries = claude.load_entries(TRANSCRIPT)
     payloads = []
     for entry in entries:
         payload = entry.get("toolUseResult")

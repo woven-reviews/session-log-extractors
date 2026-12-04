@@ -8,23 +8,10 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from claude_fixture import (
-    committed_transcript,
-    large_read_interaction,
-)
-from codex_fixture import (
-    committed_child,
-    question_interaction,
-)
-from codex_fixture import (
-    committed_transcript as codex_committed_transcript,
-)
-from copilot_fixture import (
-    STATE_ROOT,
-    committed_session_id,
-    native_source,
-    native_tool_source,
-)
+from claude_fixture import TRANSCRIPT, large_read_interaction
+from codex_fixture import CHILD_TRANSCRIPT, question_interaction
+from codex_fixture import TRANSCRIPT as CODEX_TRANSCRIPT
+from copilot_fixture import SESSION_ID, STATE_ROOT, native_source, native_tool_source
 
 from session_log_extractors import (
     codex_protocol,
@@ -42,9 +29,9 @@ FIXTURES = Path(__file__).parent / "fixtures" / "claude"
 
 
 def _recorded_claude_read_interaction():
-    entries = claude.read_source(committed_transcript()).entries
+    entries = claude.read_source(TRANSCRIPT).entries
     assistant, result, call = large_read_interaction(entries)
-    return ClaudeSource(committed_transcript(), [assistant, result]), call
+    return ClaudeSource(TRANSCRIPT, [assistant, result]), call
 
 
 def test_cli_uses_the_public_extractor_stages(monkeypatch, capsys):
@@ -60,7 +47,7 @@ def test_cli_uses_the_public_extractor_stages(monkeypatch, capsys):
             return claude.interpret_source(source)
 
     monkeypatch.setattr(claude, "EXTRACTOR", RecordingExtractor(), raising=False)
-    status = claude.main(["--transcript", str(committed_transcript()), "--output", "-"])
+    status = claude.main(["--transcript", str(TRANSCRIPT), "--output", "-"])
     captured = capsys.readouterr()
     assert status == 0
     assert json.loads(captured.out)["events"]
@@ -72,7 +59,7 @@ def _read_contract_source(extractor, selection, harness):
     if harness == "copilot":
         source = native_source()
     else:
-        source = extractor.read_source(selection())
+        source = extractor.read_source(selection)
 
     return source
 
@@ -121,10 +108,10 @@ def _assert_claude_plan_refusal_facts_exported(session, exported):
 @pytest.mark.parametrize(
     ("extractor", "selection", "harness", "full_result"),
     [
-        (claude.EXTRACTOR, committed_transcript, "claude", True),
+        (claude.EXTRACTOR, TRANSCRIPT, "claude", True),
         (copilot.EXTRACTOR, None, "copilot", True),
-        (codex.EXTRACTOR, codex_committed_transcript, "codex", True),
-        (codex.EXTRACTOR, committed_child, "codex", False),
+        (codex.EXTRACTOR, CODEX_TRANSCRIPT, "codex", True),
+        (codex.EXTRACTOR, CHILD_TRANSCRIPT, "codex", False),
     ],
 )
 def test_public_interpretation_is_source_free_and_export_is_non_mutating(
@@ -175,21 +162,20 @@ def test_public_interpretation_is_source_free_and_export_is_non_mutating(
 
 
 @pytest.mark.parametrize(
-    ("extractor", "source_type", "find_transcript", "bookkeeping_types"),
+    ("extractor", "source_type", "transcript", "bookkeeping_types"),
     [
-        (claude.EXTRACTOR, ClaudeSource, committed_transcript, {"system"}),
+        (claude.EXTRACTOR, ClaudeSource, TRANSCRIPT, {"system"}),
         (
             codex.EXTRACTOR,
             CodexSource,
-            codex_committed_transcript,
+            CODEX_TRANSCRIPT,
             {codex_protocol.SESSION_META, codex_protocol.TURN_CONTEXT},
         ),
     ],
 )
 def test_public_stage_propagates_reader_errors_and_handles_no_events(
-    extractor, source_type, find_transcript, bookkeeping_types, tmp_path
+    extractor, source_type, transcript, bookkeeping_types, tmp_path
 ):
-    transcript = find_transcript()
     with pytest.raises(FileNotFoundError):
         extractor.read_source(tmp_path / "missing.jsonl")
     empty = extractor.interpret_source(source_type(tmp_path / "s.jsonl", []))
@@ -279,7 +265,7 @@ def test_copilot_cli_uses_public_stages_and_shared_export(monkeypatch, capsys):
     monkeypatch.setattr(copilot_sources, "COPILOT_STATE_ROOT", STATE_ROOT)
     status = copilot.main(
         [
-            committed_session_id(),
+            SESSION_ID,
             "--output",
             "-",
             "--tool-result-bytes",
@@ -320,7 +306,7 @@ def test_native_tool_payloads_keep_unknown_fields_through_export(harness, unsupp
         input_key = "arguments"
         extractor = copilot.EXTRACTOR
     else:
-        source = codex.read_source(codex_committed_transcript())
+        source = codex.read_source(CODEX_TRANSCRIPT)
         source.entries = question_interaction()
         request = source.entries[1]["payload"]
         request["arguments"] = json.loads(request["arguments"])
@@ -368,8 +354,8 @@ def _assert_harness_response(message):
 @pytest.mark.parametrize(
     ("extractor", "selection", "harness"),
     [
-        (claude.EXTRACTOR, committed_transcript, "claude"),
-        (codex.EXTRACTOR, codex_committed_transcript, "codex"),
+        (claude.EXTRACTOR, TRANSCRIPT, "claude"),
+        (codex.EXTRACTOR, CODEX_TRANSCRIPT, "codex"),
         (copilot.EXTRACTOR, None, "copilot"),
     ],
 )
@@ -412,8 +398,8 @@ def test_recorded_primary_assistant_text_is_harness_activity(
 @pytest.mark.parametrize(
     ("extractor", "selection", "harness"),
     [
-        (claude.EXTRACTOR, committed_transcript, "claude"),
-        (codex.EXTRACTOR, codex_committed_transcript, "codex"),
+        (claude.EXTRACTOR, TRANSCRIPT, "claude"),
+        (codex.EXTRACTOR, CODEX_TRANSCRIPT, "codex"),
         (copilot.EXTRACTOR, None, "copilot"),
     ],
 )
@@ -453,8 +439,8 @@ def test_full_identity_is_source_free_and_export_does_not_mutate_it(
 @pytest.mark.parametrize(
     ("extractor", "selection", "harness"),
     [
-        (claude.EXTRACTOR, committed_transcript, "claude"),
-        (codex.EXTRACTOR, codex_committed_transcript, "codex"),
+        (claude.EXTRACTOR, TRANSCRIPT, "claude"),
+        (codex.EXTRACTOR, CODEX_TRANSCRIPT, "codex"),
         (copilot.EXTRACTOR, None, "copilot"),
     ],
 )

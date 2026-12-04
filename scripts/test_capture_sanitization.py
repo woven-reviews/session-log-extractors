@@ -3,19 +3,10 @@
 import json
 
 import pytest
-from claude_fixture import (
-    committed_child as subagent,
-)
-from claude_fixture import (
-    committed_transcript,
-)
-from codex_fixture import (
-    committed_child,
-    image_message,
-)
-from codex_fixture import (
-    committed_transcript as codex_committed_transcript,
-)
+from claude_fixture import CHILD_TRANSCRIPT as SUBAGENT
+from claude_fixture import TRANSCRIPT
+from codex_fixture import CHILD_TRANSCRIPT, image_message
+from codex_fixture import TRANSCRIPT as CODEX_TRANSCRIPT
 
 from session_log_extractors.capture_sanitization import (
     LiteralReplacement,
@@ -92,11 +83,9 @@ def test_configured_secret_does_not_depend_on_the_environment(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "find_transcript",
-    [committed_transcript, subagent, codex_committed_transcript, committed_child],
+    "transcript", [TRANSCRIPT, SUBAGENT, CODEX_TRANSCRIPT, CHILD_TRANSCRIPT]
 )
-def test_native_records_keep_structure_identities_and_payloads(find_transcript):
-    transcript = find_transcript()
+def test_native_records_keep_structure_identities_and_payloads(transcript):
     original = transcript.read_text()
     rules = SanitizationRules(redact_emails=False, redact_api_keys=False)
     result = sanitize_capture(original, rules, format="jsonl")
@@ -114,7 +103,7 @@ def test_native_records_keep_structure_identities_and_payloads(find_transcript):
 
 
 def test_image_data_is_not_redacted_even_when_a_literal_matches_base64():
-    original = committed_transcript().read_text()
+    original = TRANSCRIPT.read_text()
     entries = []
     image_data = set()
     for line in original.splitlines():
@@ -146,7 +135,7 @@ def test_image_data_is_not_redacted_even_when_a_literal_matches_base64():
 
 
 def test_claude_read_preserves_native_image_bytes_and_redacts_other_fields():
-    for line in committed_transcript().read_text().splitlines():
+    for line in TRANSCRIPT.read_text().splitlines():
         entry = json.loads(line)
         native_result = entry.get("toolUseResult")
         if isinstance(native_result, dict) and native_result.get("type") == "image":
@@ -233,7 +222,7 @@ def test_json_redaction_handles_escapes_without_changing_keys_or_scalar_types():
 )
 def test_codex_inline_image_representations_preserve_bytes(format, representation):
     captured = []
-    for line in codex_committed_transcript().read_text().splitlines():
+    for line in CODEX_TRANSCRIPT.read_text().splitlines():
         captured.append(json.loads(line))
     message = image_message(captured)
     entries = [message]

@@ -19,14 +19,8 @@ from itertools import dropwhile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
-from claude_fixture import (
-    ROOT,
-    committed_child,
-    committed_session_id,
-    committed_transcript,
-    large_read_interaction,
-    workspace_command,
-)
+from claude_fixture import CHILD_TRANSCRIPT as SUBAGENT
+from claude_fixture import ROOT, TRANSCRIPT, large_read_interaction, workspace_command
 from repository_fixture import init_checkout
 
 from session_log_extractors import claude_protocol, session_log_envelope
@@ -70,8 +64,8 @@ from session_log_extractors.session_log_envelope import (
 from session_log_extractors.session_model import Session
 
 
-def _recorded_session_entries(transcript=None):
-    return load_entries(transcript or committed_transcript())
+def _recorded_session_entries(transcript=TRANSCRIPT):
+    return load_entries(transcript)
 
 
 def test_capture_without_workspace_command_reports_missing_evidence():
@@ -116,7 +110,7 @@ def test_large_read_selection_ignores_an_earlier_unrelated_large_result():
     assert selected_result is result
 
 
-def _capture_session_id(transcript=None):
+def _capture_session_id(transcript=TRANSCRIPT):
     recorded_ids = set()
     for entry in _recorded_session_entries(transcript=transcript):
         if isinstance(entry.get("sessionId"), str) and entry["sessionId"]:
@@ -154,7 +148,7 @@ def _recorded_user_message(marker):
     return _require_single_match(matches, f"user message containing {marker!r}")
 
 
-def _initial_capture_message(transcript=None):
+def _initial_capture_message(transcript=TRANSCRIPT):
     for entry in _recorded_session_entries(transcript=transcript):
         if entry.get("type") == claude_protocol.USER_RECORD and not entry.get("isMeta"):
             content = entry["message"].get("content")
@@ -163,7 +157,7 @@ def _initial_capture_message(transcript=None):
     pytest.fail("Capture lacks the opening human context marker")
 
 
-def _recorded_image_messages(transcript=None):
+def _recorded_image_messages(transcript=TRANSCRIPT):
     messages = []
     for entry in _recorded_session_entries(transcript=transcript):
         if entry.get("type") != claude_protocol.USER_RECORD or entry.get("isMeta"):
@@ -181,7 +175,7 @@ def _recorded_image_messages(transcript=None):
     return messages
 
 
-def _same_message_images(transcript=None):
+def _same_message_images(transcript=TRANSCRIPT):
     for entry, images in _recorded_image_messages(transcript=transcript):
         if len(images) == 2:
             return entry
@@ -209,7 +203,7 @@ def _recorded_result_for_call(entries, call):
 
 
 def _recorded_tool_interactions(
-    name, input_contains="", result_contains="", *, required=True, transcript=None
+    name, input_contains="", result_contains="", *, required=True, transcript=TRANSCRIPT
 ):
     """Return native (assistant entry, result entry) pairs matching the filters."""
     entries = _recorded_session_entries(transcript=transcript)
@@ -243,7 +237,7 @@ def _recorded_tool_interactions(
 
 
 def _recorded_tool_interaction(
-    name, input_contains="", result_contains="", *, transcript=None
+    name, input_contains="", result_contains="", *, transcript=TRANSCRIPT
 ):
     matches = _recorded_tool_interactions(
         name, input_contains, result_contains, transcript=transcript
@@ -254,7 +248,7 @@ def _recorded_tool_interaction(
     )
 
 
-def _large_recorded_read(transcript=None):
+def _large_recorded_read(transcript=TRANSCRIPT):
     assistant, result, _ = large_read_interaction(
         _recorded_session_entries(transcript=transcript)
     )
@@ -340,7 +334,7 @@ def _plan_decisions_in(session):
     return decisions
 
 
-def _recorded_multiselect_interaction(transcript=None):
+def _recorded_multiselect_interaction(transcript=TRANSCRIPT):
     for assistant, result in _recorded_tool_interactions(
         transcript=transcript, name=claude_protocol.ASK_USER_QUESTION
     ):
@@ -460,7 +454,7 @@ def test_native_multiselect_answer(claude_replay):
     _assert_answer_uses_distinct_recorded_options(answer, call)
 
 
-def _recorded_bare_permission_refusal(transcript=None):
+def _recorded_bare_permission_refusal(transcript=TRANSCRIPT):
     for name in ("Write", "Edit", "Bash"):
         for assistant, result in _recorded_tool_interactions(
             transcript=transcript,
@@ -908,7 +902,7 @@ def test_jsonl_files_missing_dir_is_empty():
 
 def test_select_transcript_explicit_transcript_wins():
     f = Path(tempfile.mkdtemp()) / "a.jsonl"
-    f.write_bytes(committed_transcript().read_bytes())
+    f.write_bytes(TRANSCRIPT.read_bytes())
     actual_select_transcript = select_transcript(None, str(f), None)
     assert actual_select_transcript == f
 
@@ -920,7 +914,7 @@ def test_select_transcript_explicit_transcript_missing_raises():
 
 def test_select_transcript_selector_as_file_path():
     f = Path(tempfile.mkdtemp()) / "sess.jsonl"
-    f.write_bytes(committed_transcript().read_bytes())
+    f.write_bytes(TRANSCRIPT.read_bytes())
     actual_select_transcript = select_transcript(str(f), None, None)
     assert actual_select_transcript == f
 
@@ -954,7 +948,7 @@ def test_select_transcript_prefix_match_unique_and_ambiguous(tmp_path):
 
 def test_select_transcript_selector_not_found_in_project_dir(tmp_path):
     # A populated project must not fall back to its newest transcript.
-    shutil.copyfile(committed_transcript(), tmp_path / "newest.jsonl")
+    shutil.copyfile(TRANSCRIPT, tmp_path / "newest.jsonl")
     with pytest.raises(FileNotFoundError) as exc_info:
         select_transcript("missing-id", None, str(tmp_path))
 
@@ -982,8 +976,8 @@ def _write_session_with_cwd(path, cwd):
 def test_strict_selection_picks_newest_in_project_dir():
     proj = Path(tempfile.mkdtemp())
     a, b = proj / "a.jsonl", proj / "b.jsonl"
-    a.write_bytes(committed_transcript().read_bytes())
-    b.write_bytes(committed_transcript().read_bytes())
+    a.write_bytes(TRANSCRIPT.read_bytes())
+    b.write_bytes(TRANSCRIPT.read_bytes())
     os.utime(a, (1, 1))
     os.utime(b, (1000, 1000))
     actual_select_transcript = select_transcript(None, None, str(proj), strict=True)
@@ -1011,7 +1005,7 @@ def test_select_transcript_never_falls_back_to_unrelated_store():
         unrelated = root / "-some-other-project"
         unrelated.mkdir()
         f = unrelated / "s1.jsonl"
-        f.write_bytes(committed_transcript().read_bytes())
+        f.write_bytes(TRANSCRIPT.read_bytes())
         with pytest.raises(FileNotFoundError, match="no Claude transcripts"):
             select_transcript(None, None, None)
 
@@ -1370,13 +1364,11 @@ def test_build_raw_envelope_retains_empty_session():
 
 
 def test_summarize_subagent_reads_meta_task_and_result(tmp_path):
-    sub = tmp_path / committed_child().name
-    shutil.copyfile(committed_child(), sub)
-    shutil.copyfile(
-        committed_child().with_suffix(".meta.json"), sub.with_suffix(".meta.json")
-    )
+    sub = tmp_path / SUBAGENT.name
+    shutil.copyfile(SUBAGENT, sub)
+    shutil.copyfile(SUBAGENT.with_suffix(".meta.json"), sub.with_suffix(".meta.json"))
     summary = summarize_subagent(sub)
-    metadata = json.loads(committed_child().with_suffix(".meta.json").read_text())
+    metadata = json.loads(SUBAGENT.with_suffix(".meta.json").read_text())
     assert summary["agent_type"] == metadata["agentType"]
     assert isinstance(summary["task"], str)
     assert summary["task"].strip()
@@ -1404,13 +1396,11 @@ def test_load_subagents_missing_dir_is_empty():
 
 
 def test_load_subagents_reads_sidecar_dir(tmp_path):
-    transcript = tmp_path / committed_transcript().name
-    shutil.copyfile(committed_transcript(), transcript)
-    shutil.copytree(
-        committed_child().parent, tmp_path / committed_transcript().stem / "subagents"
-    )
+    transcript = tmp_path / TRANSCRIPT.name
+    shutil.copyfile(TRANSCRIPT, transcript)
+    shutil.copytree(SUBAGENT.parent, tmp_path / TRANSCRIPT.stem / "subagents")
     copied_subagents = load_subagents(transcript)
-    fixture_subagents = load_subagents(committed_transcript())
+    fixture_subagents = load_subagents(TRANSCRIPT)
     assert copied_subagents == fixture_subagents
     assert len(copied_subagents) == 1
 
@@ -1751,7 +1741,7 @@ def test_cli_single_selection_paths(selector, tmp_path, capsys, monkeypatch):
     _write_session_with_cwd(transcript, tmp_path)
     args = ["--project-dir", str(tmp_path), "--output", "-"]
     if selector != "newest":
-        args += [str(transcript) if selector == "path" else committed_session_id()[:8]]
+        args += [str(transcript) if selector == "path" else TRANSCRIPT.stem[:8]]
     exit_status = main(args)
     captured = capsys.readouterr()
     assert exit_status == 0
@@ -1813,9 +1803,7 @@ def test_cli_retains_malformed_line_diagnostics(tmp_path, capsys):
 def test_cli_file_keeps_size_warning(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(session_log_envelope, "SIZE_WARN_BYTES", 1)
     output = tmp_path / "session.json"
-    exit_status = main(
-        ["--transcript", str(committed_transcript()), "--output", str(output)]
-    )
+    exit_status = main(["--transcript", str(TRANSCRIPT), "--output", str(output)])
     captured = capsys.readouterr()
     assert exit_status == 0
     assert captured.out == ""
@@ -1825,7 +1813,7 @@ def test_cli_file_keeps_size_warning(tmp_path, monkeypatch, capsys):
 
 def test_cli_stdout_keeps_size_warning(monkeypatch, capsys):
     monkeypatch.setattr(session_log_envelope, "SIZE_WARN_BYTES", 1)
-    transcript = committed_transcript()
+    transcript = TRANSCRIPT
     exit_status = main(["--transcript", str(transcript), "--output", "-"])
     captured = capsys.readouterr()
     assert exit_status == 0
@@ -1945,8 +1933,8 @@ def test_interpret_supplied_source_without_filesystem(limit, fixture, monkeypatc
 
 @pytest.mark.parametrize("with_metadata", [False, True])
 def test_interpret_supplied_subagent_without_filesystem(with_metadata, monkeypatch):
-    recorded = read_source(committed_child(), read_metadata=with_metadata)
-    expected = summarize_subagent(committed_child())
+    recorded = read_source(SUBAGENT, read_metadata=with_metadata)
+    expected = summarize_subagent(SUBAGENT)
     if not with_metadata:
         expected["agent_type"] = "subagent"
     source = ClaudeSource(
@@ -1969,7 +1957,7 @@ def test_interpret_supplied_subagent_without_filesystem(with_metadata, monkeypat
 @pytest.mark.parametrize("metadata", [None, "bad JSON", "[]", "null", "{}"])
 def test_source_reader_metadata_fallback(metadata, tmp_path):
     transcript = tmp_path / "agent.jsonl"
-    shutil.copyfile(committed_child(), transcript)
+    shutil.copyfile(SUBAGENT, transcript)
     if metadata is not None:
         transcript.with_suffix(".meta.json").write_text(metadata)
     source = read_source(transcript, read_metadata=True)
@@ -1980,7 +1968,7 @@ def test_source_reader_metadata_fallback(metadata, tmp_path):
 
 def test_source_reader_metadata_read_error(tmp_path, monkeypatch):
     transcript = tmp_path / "agent.jsonl"
-    recorded = committed_child()
+    recorded = SUBAGENT
     shutil.copyfile(recorded, transcript)
     shutil.copyfile(
         recorded.with_suffix(".meta.json"), transcript.with_suffix(".meta.json")
@@ -2013,14 +2001,14 @@ def test_source_reader_discovers_sidecars_in_filename_order(tmp_path):
     directory.mkdir(parents=True)
     for name in ["b", "a"]:
         shutil.copyfile(
-            committed_child(),
+            SUBAGENT,
             directory / f"{name}.jsonl",
         )
     (directory / "ignored.txt").touch()
     (directory / "directory.jsonl").mkdir()
     sources = read_subagent_sources(transcript)
     source_names = []
-    recorded_entries = load_entries(committed_child())
+    recorded_entries = load_entries(SUBAGENT)
     for source in sources:
         source_names.append(source.path.name)
         assert source.path.parent == directory
@@ -2039,7 +2027,7 @@ def test_subagent_reader_skips_empty_metadata_and_preserves_summary_order(tmp_pa
         ("c", "2026-01-01"),
         ("d", None),
     ]:
-        entries = load_entries(committed_child())
+        entries = load_entries(SUBAGENT)
         # Vary timestamps and label each task so ordering remains observable.
         for entry in entries:
             entry["timestamp"] = timestamp
@@ -2056,7 +2044,7 @@ def test_subagent_reader_skips_empty_metadata_and_preserves_summary_order(tmp_pa
 
 
 def test_main_source_does_not_read_sidecars_or_metadata(monkeypatch):
-    transcript = committed_transcript()
+    transcript = TRANSCRIPT
     entries = load_entries(transcript)
 
     def forbidden(*args, **kwargs):
@@ -2092,7 +2080,7 @@ def test_cli_reaches_shared_exporter(monkeypatch, capsys):
         return original(session, tool_result_max_bytes)
 
     monkeypatch.setattr(session_log_envelope, "export_session", exporting)
-    exit_status = main(["--transcript", str(committed_transcript()), "--output", "-"])
+    exit_status = main(["--transcript", str(TRANSCRIPT), "--output", "-"])
     captured = capsys.readouterr()
     assert exit_status == 0
     assert json.loads(captured.out)["events"]
@@ -2748,7 +2736,7 @@ def test_cli_batch_retains_successes_after_failure(
 ):
     project = tmp_path / "project"
     project.mkdir()
-    shutil.copyfile(committed_transcript(), project / "populated.jsonl")
+    shutil.copyfile(TRANSCRIPT, project / "populated.jsonl")
     (project / "empty.jsonl").touch()
     broken = project / "broken.jsonl"
     broken.write_text("invalid" if failure == "input" else "{}")
@@ -2931,7 +2919,7 @@ def test_recorded_identity_survives_renaming_in_all_output_modes(
 
 @pytest.mark.parametrize("invalid_id", [None, "", 17, [], {}])
 def test_unusable_claude_ids_keep_stem_fallback(invalid_id):
-    source = read_source(committed_transcript())
+    source = read_source(TRANSCRIPT)
     # Replace only native identity fields; agentId must not become session identity.
     for entry in source.entries:
         entry["sessionId"] = invalid_id
@@ -2942,7 +2930,7 @@ def test_unusable_claude_ids_keep_stem_fallback(invalid_id):
 
 
 def _conflicting_identity_source():
-    source = read_source(committed_transcript())
+    source = read_source(TRANSCRIPT)
     # Keep the native conversation, but deliberately assemble two session identities.
     for entry in source.entries:
         entry["sessionId"] = "first-native-id"

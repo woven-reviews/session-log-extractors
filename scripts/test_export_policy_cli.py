@@ -4,16 +4,9 @@ import json
 from copy import deepcopy
 
 import pytest
-from claude_fixture import (
-    committed_transcript as claude_committed_transcript,
-)
-from codex_fixture import (
-    committed_transcript as codex_committed_transcript,
-)
-from copilot_fixture import (
-    STATE_ROOT,
-    committed_session_id,
-)
+from claude_fixture import TRANSCRIPT as CLAUDE_TRANSCRIPT
+from codex_fixture import TRANSCRIPT as CODEX_TRANSCRIPT
+from copilot_fixture import SESSION_ID, STATE_ROOT
 
 from session_log_extractors import copilot_sources
 from session_log_extractors import extract_claude_session_log as claude
@@ -27,13 +20,9 @@ def production_cli(request, monkeypatch):
     module = request.param
     if module is copilot:
         monkeypatch.setattr(copilot_sources, "COPILOT_STATE_ROOT", STATE_ROOT)
-        args = [committed_session_id()]
+        args = [SESSION_ID]
     else:
-        transcript = (
-            claude_committed_transcript()
-            if module is claude
-            else codex_committed_transcript()
-        )
+        transcript = CLAUDE_TRANSCRIPT if module is claude else CODEX_TRANSCRIPT
         args = ["--transcript", str(transcript)]
     return module, args
 
@@ -173,7 +162,7 @@ def test_cli_help_exposes_shared_default(production_cli, capsys):
 
 
 def test_native_edited_plan_beyond_cap_remains_structured():
-    source = claude.read_source(claude_committed_transcript())
+    source = claude.read_source(CLAUDE_TRANSCRIPT)
     edited_results = []
     for entry in source.entries:
         native = entry.get("toolUseResult")

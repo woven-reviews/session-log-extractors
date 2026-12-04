@@ -5,12 +5,8 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from claude_fixture import (
-    committed_transcript,
-)
-from codex_fixture import (
-    committed_transcript as codex_committed_transcript,
-)
+from claude_fixture import TRANSCRIPT
+from codex_fixture import TRANSCRIPT as CODEX_TRANSCRIPT
 from codex_fixture import human_message, question_interaction
 from copilot_fixture import native_records
 
@@ -233,7 +229,7 @@ def _matches_answer_shape(feature, answer, annotation, options):
 
 def _claude_question_interaction(feature):
     """Join a recorded operator answer and its native question using the call ID."""
-    records = read_source(committed_transcript()).entries
+    records = read_source(TRANSCRIPT).entries
     for record in records:
         payload = record.get("toolUseResult")
         if record.get("type") != "user" or not isinstance(payload, dict):
@@ -386,7 +382,7 @@ def test_claude_native_custom_answer_remains_free_text():
 
 
 def test_claude_native_multiselect_preserves_question_scope():
-    records = read_source(committed_transcript()).entries
+    records = read_source(TRANSCRIPT).entries
     results = []
     for record in records:
         native_result = record.get("toolUseResult")
@@ -459,7 +455,7 @@ def test_claude_native_multiselect_preserves_question_scope():
 
 
 def test_claude_native_question_cancellation_has_explicit_refusal_evidence():
-    records = read_source(committed_transcript()).entries
+    records = read_source(TRANSCRIPT).entries
     question_calls = {}
     for record in records:
         if record.get("type") == claude_protocol.ASSISTANT_RECORD:
@@ -911,7 +907,7 @@ def test_authorship_examples_define_coverage_without_role_inference():
 
 
 def _recorded_skill_expansions():
-    records = read_source(committed_transcript()).entries
+    records = read_source(TRANSCRIPT).entries
     skill_expansions = []
     for entry in records:
         if entry.get("type") == "user" and entry.get("isMeta"):
@@ -952,7 +948,7 @@ def test_claude_native_injected_message_fits_authorship_contract():
 
 
 def test_codex_native_prompt_can_remain_unknown_without_classification():
-    native = human_message(load_entries(codex_committed_transcript()))
+    native = human_message(load_entries(CODEX_TRANSCRIPT))
     text = native["payload"]["content"][0]["text"]
     event = UserMessage(i=0, role="user", text=text, ts=native["timestamp"])
     assert isinstance(text, str) and text

@@ -3,10 +3,7 @@
 from copy import deepcopy
 
 import pytest
-from claude_fixture import (
-    ROOT,
-    committed_transcript,
-)
+from claude_fixture import ROOT, TRANSCRIPT
 
 from session_log_extractors import claude_protocol
 from session_log_extractors.claude_decisions import parse_permission_denial
@@ -17,8 +14,8 @@ from session_log_extractors.extract_claude_session_log import (
 from session_log_extractors.session_log_envelope import export_session
 
 
-def _interaction(name, marker="", input_marker="", *, transcript=None):
-    entries = load_entries(transcript or committed_transcript())
+def _interaction(name, marker="", input_marker="", *, transcript=TRANSCRIPT):
+    entries = load_entries(transcript)
     matches = []
     for entry in entries:
         if entry.get("type") != claude_protocol.ASSISTANT_RECORD:
@@ -43,7 +40,7 @@ def _interaction(name, marker="", input_marker="", *, transcript=None):
 
 
 def _session(entries):
-    session = interpret_source(ClaudeSource(committed_transcript(), entries))
+    session = interpret_source(ClaudeSource(TRANSCRIPT, entries))
     assert session is not None
     return session
 
