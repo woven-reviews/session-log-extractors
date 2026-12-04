@@ -17,9 +17,9 @@ def native_records():
     return sources.parse_state_records(TRANSCRIPT.read_text().splitlines())
 
 
-def native_source():
+def native_source(transcript=TRANSCRIPT):
     """Load the whole selected session without consulting the operator's store."""
-    return sources.read_source(TRANSCRIPT)
+    return sources.read_source(transcript)
 
 
 def recorded_calls(session):

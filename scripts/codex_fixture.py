@@ -2,50 +2,68 @@
 
 from pathlib import Path
 
-from session_log_extractors import codex_protocol
-from session_log_extractors.codex_sources import load_entries
+from session_log_extractors import codex_protocol, codex_sources
+from session_log_extractors.codex_rollouts import CodexRolloutKind
+from session_log_extractors.codex_sources import CodexSource, load_entries
 
 ROOT = Path(__file__).parent / "fixtures" / "codex" / "0.166.0"
 ASSETS = ROOT / "assets"
 
 
-def captured_rollouts(native):
-    """Select the parent and child using their recorded thread relationship."""
-    parents = []
+def is_parent_rollout(source: CodexSource) -> bool:
+    return (
+        source.rollout.kind == CodexRolloutKind.ORDINARY
+        and source.parent_session_id is None
+    )
+
+
+def related_children(parent: CodexSource, paths: list[Path]) -> tuple[Path, ...]:
+    child_ids = recorded_child_ids(parent.entries)
     children = []
-    for path in sorted(native.glob("*.jsonl")):
-        entries = load_entries(path)
-        headers = []
-        for entry in entries:
-            if entry.get("type") == codex_protocol.SESSION_META:
-                headers.append(entry["payload"])
-        assert headers, f"Capture lacks session_meta in {path.name}"
-        header = headers[0]
-        if header.get("parent_thread_id"):
-            children.append((path, header))
-        else:
-            parents.append((path, header, entries))
-    assert len(parents) == 1, "Capture must contain exactly one parent rollout"
-    parent_path, parent, entries = parents[0]
+    for path in paths:
+        if path == parent.path or path.suffix != ".jsonl":
+            continue
+        child = codex_sources.read_source(path)
+        if (
+            child.parent_session_id == parent.session_id
+            and child.session_id in child_ids
+        ):
+            children.append(path)
+    return tuple(children)
+
+
+def recorded_child_ids(entries):
+    """The parent rollout records which child threads participated."""
     child_ids = set()
     for entry in entries:
-        payload = entry["payload"]
-        item = payload.get("item", {})
-        if item.get("type") == codex_protocol.SUBAGENT_ACTIVITY:
-            child_ids.add(item["agent_thread_id"])
-    assert len(child_ids) == 1, "Capture must record exactly one spawned child thread"
-    assert len(children) == 1, "Capture must contain exactly one child rollout"
-    child_path, child = children[0]
-    assert child["id"] in child_ids, (
-        "Child rollout must match the recorded spawned thread"
-    )
-    assert child["parent_thread_id"] == parent["id"], (
-        "Child must name the recorded parent"
-    )
-    return parent_path, child_path
+        payload = entry.get("payload")
+        item = payload.get("item") if isinstance(payload, dict) else None
+        if (
+            isinstance(item, dict)
+            and item.get("type") == codex_protocol.SUBAGENT_ACTIVITY
+        ):
+            identity = item.get("agent_thread_id")
+            if isinstance(identity, str) and identity:
+                child_ids.add(identity)
+    return child_ids
 
 
-TRANSCRIPT, CHILD_TRANSCRIPT = captured_rollouts(ROOT / "native")
+def _committed_rollouts(native: Path) -> tuple[Path, Path]:
+    paths = sorted(native.glob("*.jsonl"))
+    parents = []
+    for path in paths:
+        source = codex_sources.read_source(path)
+        if source.session_id and is_parent_rollout(source):
+            parents.append(source)
+    assert len(parents) == 1, "Capture must contain exactly one parent rollout"
+    (parent,) = parents
+    children = related_children(parent, paths)
+    assert len(children) == 1, "Capture must contain exactly one related child rollout"
+    (child,) = children
+    return parent.path, child
+
+
+TRANSCRIPT, CHILD_TRANSCRIPT = _committed_rollouts(ROOT / "native")
 
 
 def response_items(entries, kind):
@@ -105,9 +123,9 @@ def exec_interactions():
     return [human_message(entries), *calls, *results]
 
 
-def question_interaction():
+def question_interaction(transcript=TRANSCRIPT):
     """One native request/answer pair, without unrelated calls in the full session."""
-    entries = load_entries(TRANSCRIPT)
+    entries = load_entries(transcript)
     for call in response_items(entries, codex_protocol.FUNCTION_CALL):
         if call["payload"]["name"] != codex_protocol.REQUEST_USER_INPUT:
             continue

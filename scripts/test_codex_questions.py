@@ -5,7 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from codex_fixture import TRANSCRIPT, question_interaction, response_items
+from codex_fixture import question_interaction, response_items
 
 from session_log_extractors import codex_protocol
 from session_log_extractors.codex_sources import CodexSource, load_entries
@@ -40,8 +40,8 @@ def _question(identifier="q"):
     }
 
 
-def test_native_question_text_and_options_match_recorded_fields():
-    entries = load_entries(TRANSCRIPT)
+def test_native_question_text_and_options_match_recorded_fields(codex_replay):
+    entries = load_entries(codex_replay.main)
     session = _interpret(entries)
     questions = session["interaction_questions"]
     native_calls = []
@@ -117,8 +117,8 @@ def _recorded_answer_keys(entries):
     return keys
 
 
-def test_native_answers_and_cancellation_remain_distinct():
-    entries = load_entries(TRANSCRIPT)
+def test_native_answers_and_cancellation_remain_distinct(codex_replay):
+    entries = load_entries(codex_replay.main)
     expected_answer_keys = _recorded_answer_keys(entries)
     session = _interpret(entries)
     responses = session["question_responses"]
@@ -176,8 +176,10 @@ def test_native_answers_and_cancellation_remain_distinct():
     assert overlapping_answer, "Capture lacks selection of the longer overlapping label"
 
 
-def test_interpretation_attaches_canonical_questions_and_responses_before_export():
-    session = _interpret(load_entries(TRANSCRIPT))
+def test_interpretation_attaches_canonical_questions_and_responses_before_export(
+    codex_replay,
+):
+    session = _interpret(load_entries(codex_replay.main))
     questions = []
     responses = []
     for message in session["events"]:
@@ -208,8 +210,8 @@ def test_interpretation_attaches_canonical_questions_and_responses_before_export
 
 
 @pytest.mark.parametrize("limit", [0, 8, -1])
-def test_native_structured_facts_survive_export_caps(limit):
-    session = _interpret(load_entries(TRANSCRIPT))
+def test_native_structured_facts_survive_export_caps(codex_replay, limit):
+    session = _interpret(load_entries(codex_replay.main))
     expected_questions = {}
     expected_responses = {}
     for question in session["interaction_questions"]:

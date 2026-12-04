@@ -10,8 +10,8 @@ from session_log_extractors.claude_sources import (
 from session_log_extractors.session_selection import RepositoryBoundary
 
 
-def test_session_cwd_comes_from_the_native_capture():
-    entries = load_entries(TRANSCRIPT)
+def test_session_cwd_comes_from_the_native_capture(claude_replay):
+    entries = load_entries(claude_replay.main)
     actual = session_cwd(entries)
     for entry in entries:
         recorded = entry.get("cwd")

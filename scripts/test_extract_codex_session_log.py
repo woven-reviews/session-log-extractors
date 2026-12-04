@@ -295,8 +295,8 @@ def test_codex_handwritten_plan_mode_update_plan_branch():
     assert session["events"][-1]["text"] == "Here is the plan."
 
 
-def test_codex_native_plan_fixture_records_plan_mode():
-    session = _interpret(load_entries(TRANSCRIPT))
+def test_codex_native_plan_fixture_records_plan_mode(codex_replay):
+    session = _interpret(load_entries(codex_replay.main))
     plans = []
     for event in session["events"]:
         if event["role"] == "assistant" and "<proposed_plan>" in (
@@ -408,8 +408,8 @@ def test_codex_summary_options_and_shell_command():
     assert user_messages[2]["shell_command"] == "ls -la"
 
 
-def test_codex_native_question_fixture_marks_answered_option():
-    user, request, result = question_interaction()
+def test_codex_native_question_fixture_marks_answered_option(codex_replay):
+    user, request, result = question_interaction(codex_replay.main)
     recorded_questions = json.loads(request["payload"]["arguments"])["questions"]
     recorded_answers = json.loads(result["payload"]["output"])["answers"]
     call = _calls([user, request, result])[0]
@@ -622,7 +622,7 @@ def test_interpret_events_keeps_local_and_unresolvable_images():
     assert user["images"][1] == {"unavailable": True, "ref": "/gone/missing.png"}
 
 
-def _recorded_image_group(blocks):
+def _recorded_image_group(blocks, assets):
     group = []
     paths = []
     asset_path = None
@@ -641,7 +641,7 @@ def _recorded_image_group(blocks):
         filename = asset_path.name
         if asset_path.suffix == ".gif" and media_type == "image/png":
             filename = f"{asset_path.stem}-gif-persisted.png"
-        prepared = (ASSETS / filename).read_bytes()
+        prepared = (assets / filename).read_bytes()
         assert base64.b64decode(data) == prepared, filename
         group.append((media_type, data))
         paths.append(asset_path)
@@ -649,15 +649,17 @@ def _recorded_image_group(blocks):
     return group, paths
 
 
-def test_image_fixture_inlines_response_item_image_in_json(tmp_path):
+def test_image_fixture_inlines_response_item_image_in_json(codex_replay, tmp_path):
     expected_groups = []
     has_prepared_pair = False
     has_later_formats = False
-    for entry in load_entries(TRANSCRIPT):
+    for entry in load_entries(codex_replay.main):
         payload = entry["payload"]
         if entry["type"] != "response_item" or payload.get("role") != "user":
             continue
-        group, paths = _recorded_image_group(payload.get("content", []))
+        group, paths = _recorded_image_group(
+            payload.get("content", []), codex_replay.assets
+        )
         if not group:
             continue
         expected_groups.append(group)
@@ -672,7 +674,9 @@ def test_image_fixture_inlines_response_item_image_in_json(tmp_path):
     assert has_prepared_pair, "Capture lacks the prepared same-turn PNG pair"
     assert has_later_formats, "Capture lacks a turn with JPEG, GIF, and WebP inputs"
     destination = tmp_path / "out.json"
-    status = main(["--transcript", str(TRANSCRIPT), "--output", str(destination)])
+    status = main(
+        ["--transcript", str(codex_replay.main), "--output", str(destination)]
+    )
 
     assert status == 0
     actual_groups = []

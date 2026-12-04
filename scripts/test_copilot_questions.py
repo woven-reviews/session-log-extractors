@@ -240,8 +240,8 @@ def _assert_required_question_features(session):
 
 
 @pytest.mark.parametrize("limit", [0, 17, -1])
-def test_native_structured_question_facts_survive_export(limit):
-    session = _assert_native_questions(native_source())
+def test_native_structured_question_facts_survive_export(copilot_replay, limit):
+    session = _assert_native_questions(native_source(copilot_replay.main))
     original = deepcopy(session)
     exported = export_session(session, limit)
     assert set(exported) == {
@@ -289,8 +289,8 @@ def test_native_structured_question_facts_survive_export(limit):
     assert session == original
 
 
-def test_export_uses_canonical_calls_without_session_question_indexes():
-    session = _assert_native_questions(native_source())
+def test_export_uses_canonical_calls_without_session_question_indexes(copilot_replay):
+    session = _assert_native_questions(native_source(copilot_replay.main))
     expected = export_session(session, 0)
     del session["interaction_questions"]
     del session["question_responses"]

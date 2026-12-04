@@ -60,8 +60,8 @@ def _patch(changes, **fields):
 
 
 @pytest.mark.parametrize("limit", [0, 17, -1])
-def test_native_file_changes_and_tasks_survive_json_caps(limit):
-    entries = load_entries(TRANSCRIPT)
+def test_native_file_changes_and_tasks_survive_json_caps(codex_replay, limit):
+    entries = load_entries(codex_replay.main)
     recorded_changes = []
     spawn = None
     for entry in entries:
@@ -365,8 +365,10 @@ def test_structured_read_events_preserve_unknown_paths_errors_and_native_order()
     assert action["change"] is None
 
 
-def test_native_conversation_content_and_relative_order_survive_enrichment():
-    session = _interpret(load_entries(TRANSCRIPT))
+def test_native_conversation_content_and_relative_order_survive_enrichment(
+    codex_replay,
+):
+    session = _interpret(load_entries(codex_replay.main))
     envelope = export_session(session, 17)
     recorded_order = []
     exported_order = []

@@ -25,8 +25,10 @@ def _exported_calls(session, envelope):
 
 
 @pytest.mark.parametrize("limit", [0, 17, -1])
-def test_native_file_actions_preserve_paths_outcomes_and_modification_evidence(limit):
-    source = native_source()
+def test_native_file_actions_preserve_paths_outcomes_and_modification_evidence(
+    copilot_replay, limit
+):
+    source = native_source(copilot_replay.main)
     session = interpret_source(source)
     assert session is not None
     before = deepcopy(session)
@@ -110,8 +112,10 @@ def _assert_native_change(action, result):
 
 
 @pytest.mark.parametrize("limit", [0, 17, -1])
-def test_native_tasks_and_repeated_skill_invocations_survive_caps(limit):
-    source = native_source()
+def test_native_tasks_and_repeated_skill_invocations_survive_caps(
+    copilot_replay, limit
+):
+    source = native_source(copilot_replay.main)
     session = interpret_source(source)
     assert session is not None
     calls = recorded_calls(session)
@@ -149,8 +153,10 @@ def test_native_tasks_and_repeated_skill_invocations_survive_caps(limit):
     assert "invocations" not in envelope
 
 
-def test_native_slash_invocation_enriches_one_occurrence_with_linked_definition():
-    source = native_source()
+def test_native_slash_invocation_enriches_one_occurrence_with_linked_definition(
+    copilot_replay,
+):
+    source = native_source(copilot_replay.main)
     session = interpret_source(source)
     assert session is not None
     definitions = {}
@@ -366,8 +372,10 @@ def test_task_fields_and_identity_retain_recorded_uncertainty(boundary):
     assert recorded_calls(session)[request["toolCallId"]]["input"] == payload
 
 
-def test_enrichment_preserves_all_existing_json_and_model_content(monkeypatch):
-    source = native_source()
+def test_enrichment_preserves_all_existing_json_and_model_content(
+    copilot_replay, monkeypatch
+):
+    source = native_source(copilot_replay.main)
     enriched = interpret_source(source)
     assert enriched is not None
     monkeypatch.setattr(extractor, "interpret_actions", lambda *args: None)

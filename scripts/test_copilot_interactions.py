@@ -8,8 +8,8 @@ from session_log_extractors.copilot_interactions import (
 )
 
 
-def test_inline_child_summary_uses_only_the_recorded_agent_scope():
-    source = native_source()
+def test_inline_child_summary_uses_only_the_recorded_agent_scope(copilot_replay):
+    source = native_source(copilot_replay.main)
     starts = []
     for record in source.state_records:
         if record["type"] == copilot_protocol.SUBAGENT_STARTED:

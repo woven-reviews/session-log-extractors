@@ -3,7 +3,7 @@
 from copy import deepcopy
 
 import pytest
-from copilot_fixture import ASSETS, SESSION_ID, native_source
+from copilot_fixture import native_source
 
 from session_log_extractors import copilot_protocol
 from session_log_extractors.copilot_decisions import interpret_decisions
@@ -46,8 +46,8 @@ def _assert_conversation_preserved(session, envelope, limit):
 
 
 @pytest.mark.parametrize("limit", [0, 17, -1])
-def test_native_decision_facts_survive_export_without_mutation(limit):
-    source = native_source()
+def test_native_decision_facts_survive_export_without_mutation(copilot_replay, limit):
+    source = native_source(copilot_replay.main)
     responses = _plan_responses(source)
     session = interpret_source(source)
     assert session is not None
@@ -58,11 +58,13 @@ def test_native_decision_facts_survive_export_without_mutation(limit):
 
     assert session == original
     _assert_conversation_preserved(session, envelope, limit)
-    _assert_native_plan_content(session, responses, envelope, limit)
+    _assert_native_plan_content(
+        session, responses, envelope, limit, copilot_replay.assets
+    )
     _assert_native_refusals(source, session, envelope)
 
 
-def _assert_native_plan_content(session, responses, envelope, limit):
+def _assert_native_plan_content(session, responses, envelope, limit, assets):
     exported = {}
     for message in envelope["events"]:
         for call in message.get("tool_calls") or []:
@@ -90,15 +92,17 @@ def _assert_native_plan_content(session, responses, envelope, limit):
             assert len(call["result"].encode()) <= limit
         outcomes.add(decision["outcome"])
     assert outcomes == {"approved", "rejected"}
-    assert (ASSETS / "plan-before-editor.md").read_text() in texts
-    assert (ASSETS / "plan-after-editor.md").read_text() in texts
+    assert (assets / "plan-before-editor.md").read_text() in texts
+    assert (assets / "plan-after-editor.md").read_text() in texts
 
 
-def test_native_plan_proposals_use_full_session_id_and_preserve_call_ownership():
-    source = native_source()
+def test_native_plan_proposals_use_full_session_id_and_preserve_call_ownership(
+    copilot_replay,
+):
+    source = native_source(copilot_replay.main)
     session = interpret_source(source)
     assert session is not None
-    assert session["session_id"] == SESSION_ID
+    assert session["session_id"] == copilot_replay.session_id
     created = {}
     completions = set()
     for record in source.state_records:
@@ -108,7 +112,9 @@ def test_native_plan_proposals_use_full_session_id_and_preserve_call_ownership()
             and data.get("toolName") == "create"
         ):
             request = data["arguments"]
-            if request.get("path", "").endswith(f"/session-state/{SESSION_ID}/plan.md"):
+            if request.get("path", "").endswith(
+                f"/session-state/{copilot_replay.session_id}/plan.md"
+            ):
                 created[data["toolCallId"]] = request
         if record["type"] == "tool.execution_complete" and data.get("success") is True:
             completions.add(data["toolCallId"])
@@ -715,8 +721,8 @@ def test_conflicting_native_tool_name_cannot_own_plan_presentation():
     "field",
     ["permission_refusals", "plan_versions", "plan_presentations", "plan_decisions"],
 )
-def test_native_decision_ownership_is_established_before_export(field):
-    session = interpret_source(native_source())
+def test_native_decision_ownership_is_established_before_export(copilot_replay, field):
+    session = interpret_source(native_source(copilot_replay.main))
     assert session is not None
     canonical = {}
     for message in session["events"]:

@@ -76,8 +76,8 @@ def _orphan_results(session):
     return records
 
 
-def test_native_question_selections_survive_export():
-    session = _interpret(claude.load_entries(TRANSCRIPT))
+def test_native_question_selections_survive_export(claude_replay):
+    session = _interpret(claude.load_entries(claude_replay.main))
     questions = _conversation_questions(session)
     responses = _conversation_responses(session)
     assert questions and responses
@@ -122,8 +122,10 @@ def test_native_question_selections_survive_export():
     assert session == original
 
 
-def test_native_notes_previews_free_text_and_refusals_preserve_recorded_values():
-    session = _interpret(claude.load_entries(TRANSCRIPT))
+def test_native_notes_previews_free_text_and_refusals_preserve_recorded_values(
+    claude_replay,
+):
+    session = _interpret(claude.load_entries(claude_replay.main))
     recorded_responses = _conversation_responses(session)
     recorded_questions = _conversation_questions(session)
     notes_seen = False
@@ -670,8 +672,8 @@ def test_text_only_notes_keep_candidate_punctuation():
     assert response["selections"] == []
 
 
-def test_native_question_fields_preserve_exact_offered_values():
-    session = _interpret(claude.load_entries(TRANSCRIPT))
+def test_native_question_fields_preserve_exact_offered_values(claude_replay):
+    session = _interpret(claude.load_entries(claude_replay.main))
     recorded_questions = _conversation_questions(session)
     observed_questions = 0
     for message in session["events"]:
@@ -864,8 +866,8 @@ def test_notes_only_sentinel_explicitly_answers_without_selections(notes):
         assert response["candidate_feedback"] == notes
 
 
-def test_native_notes_only_response_has_explicit_empty_selections():
-    entries = claude.load_entries(TRANSCRIPT)
+def test_native_notes_only_response_has_explicit_empty_selections(claude_replay):
+    entries = claude.load_entries(claude_replay.main)
     notes_only_results = []
     for entry in entries:
         payload = entry.get("toolUseResult")

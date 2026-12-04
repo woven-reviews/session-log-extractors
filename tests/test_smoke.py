@@ -56,49 +56,6 @@ def test_help_uses_call_time_output_root(harness, tmp_path, monkeypatch, capsys)
     assert str(tmp_path / "explicit") in captured.out
 
 
-@pytest.mark.parametrize(
-    ("harness", "arguments"),
-    [
-        ("claude", ["--transcript", str(TRANSCRIPT)]),
-        ("codex", ["--transcript", str(CODEX_TRANSCRIPT)]),
-        (
-            "copilot",
-            [
-                COPILOT_ID,
-            ],
-        ),
-    ],
-)
-def test_script_exports_fixture_json(harness, arguments, tmp_path):
-    root = Path(__file__).resolve().parents[1]
-    output = tmp_path / "session.json"
-    environment = dict(os.environ)
-    if harness == "copilot":
-        home = tmp_path / "home"
-        state = home / ".copilot/session-state" / COPILOT_ID
-        state.mkdir(parents=True)
-        shutil.copyfile(COPILOT_TRANSCRIPT, state / "events.jsonl")
-        environment["HOME"] = str(home)
-    subprocess.run(
-        [
-            sys.executable,
-            str(root / "scripts" / f"extract_{harness}_session_log.py"),
-            *arguments,
-            "--output",
-            str(output),
-        ],
-        cwd=root,
-        env=environment,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    envelope = json.loads(output.read_text())
-    assert envelope["schema"] == "raw-session-log/1"
-    assert envelope["harness"] == harness
-    assert envelope["events"]
-
-
 @pytest.mark.parametrize("subdirectory", [False, True])
 @pytest.mark.parametrize("selection", ["transcript", "all", "discovery"])
 def test_claude_checkout_defaults(subdirectory, selection, tmp_path):

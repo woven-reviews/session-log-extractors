@@ -51,9 +51,10 @@ def _invocations(envelope):
 
 @pytest.mark.parametrize("limit", [0, 17, -1])
 def test_native_repeated_selections_keep_full_definitions_and_distinct_occurrences(
+    codex_replay,
     limit,
 ):
-    entries = load_entries(TRANSCRIPT)
+    entries = load_entries(codex_replay.main)
     definitions = []
     for entry in entries:
         payload = entry.get("payload", {})
