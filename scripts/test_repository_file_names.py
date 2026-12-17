@@ -14,7 +14,11 @@ def _tracked_paths() -> list[str]:
         text=True,
         check=True,
     )
-    return [path for path in result.stdout.split("\0") if path]
+    paths = []
+    for path in result.stdout.split("\0"):
+        if path:
+            paths.append(path)
+    return paths
 
 
 def test_tracked_paths_have_no_windows_incompatible_components():
