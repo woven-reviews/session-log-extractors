@@ -36,7 +36,14 @@ inside one read transaction; the session-local todo database used SQLite backup.
 The bundle retains native workspace metadata, plans, checkpoints and relevant
 rewind files. Transient locks and unrelated indexes/history were excluded.
 [`assets/`](1.0.104-3/assets/) includes the local source images, long path,
-multibyte text, skills/slash definitions and before/after editor plans.
+multibyte text, skills/slash definitions and before/after editor plans. The
+long-path directory's on-disk name is an alias of the captured workspace path:
+the original ended its final segment with a trailing space, which Git for
+Windows cannot check out (QUAL-3477). The on-disk directory drops that
+trailing space while keeping the interior spaces, the 雪 character and the
+over-100-character length the tests require; the native transcript, plan and
+store files keep the originally captured path text unchanged, since nothing
+dereferences that recorded string as a real filesystem path.
 
 Sanitization used the existing `capture_sanitization.sanitize_capture` API at
 revision `10b7fba`, with explicit workspace/home/host replacements and built-in
